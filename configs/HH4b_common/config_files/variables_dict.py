@@ -1176,7 +1176,7 @@ def get_variables_dict_sig_bkg_score(transformed_bins, y="", boosted=False):
                     Axis(
                         coll="events",
                         field="sig_bkg_dnn_score_VBFvsBKG",
-                        bins=20,
+                        bins=200,
                         start=0,
                         stop=1,
                         label="Signal vs Background DNN score VBFvsBKG",
@@ -1189,7 +1189,7 @@ def get_variables_dict_sig_bkg_score(transformed_bins, y="", boosted=False):
                     Axis(
                         coll="events",
                         field="sig_bkg_dnn_score_ggFvsBKG",
-                        bins=20,
+                        bins=200,
                         start=0,
                         stop=1,
                         label="Signal vs Background DNN score ggFvsBKG",

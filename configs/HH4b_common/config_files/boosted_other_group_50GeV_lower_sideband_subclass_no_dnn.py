@@ -11,13 +11,13 @@ onnx_model_dict  |= {
     "bkg_morphing_dnn": "/work/tharte/datasets/ML_pytorch_matteo/out/kfold/boosted_vbf/1e-4_e20drop95_boosted_50GeV_lower_band_txbbwps_nomet_h1nomorph/kfold_onnx/kfold_morphing_ttbar_subtracted_average.onnx",
     # "bkg_morphing_dnn": "/work/tharte/datasets/ML_pytorch_matteo/out/bkg_reweighting/boosted_vbf/1e-4_e20drop95_minDelta1em5_unskimmed_boosted_multiclass_oversample_split_looser_cuts_novbf_cuts/best_models/average_model_from_onnx_multiclass.onnx",
     # "bkg_morphing_spread_dnn": "/work/tharte/datasets/ML_pytorch/out/bkg_reweighting/DHH_method_20_runs_postEE/best_models/ratio/all_ratios_model_onnx.onnx", # --> training on postEE
-    "sig_bkg_dnn": "/work/tharte/datasets/ML_pytorch_matteo/out/sig_bkg_classifier/boosted/1e-4_e20drop95_minDelta1em5_boosted_signal_background_classifier_50GeV_txbbwps_nomet_h2mass/state_dict/model_best_epoch_28.onnx",
+    "sig_bkg_dnn": "/work/tharte/datasets/ML_pytorch_matteo/out/sig_bkg_classifier/boosted/1e-4_e20drop95_minDelta1em5_boosted_signal_background_classifier_50GeV_txbbwps_nomet_h2mass/state_dict/model_best_epoch_88.onnx",
 }
 
 
 config_options_dict |= {
     "dnn_variables": True,
-    "sig_bkg_dnn_input_variables": dnn_vars.sig_bkg_boosted_dnn_input_variables_other_group_txbb_wp_txbbwp_nomet_h1txbb_nomorph_noh2mass,
+    "sig_bkg_dnn_input_variables": dnn_vars.sig_bkg_boosted_dnn_input_variables_other_group_txbb_wp_txbbwp_nomet_h1txbb_nomorph,
     "bkg_morphing_dnn_input_variables": dnn_vars.bkg_morphing_boosted_dnn_input_variables_other_group_txbb_wp_nomet_h1txbb_nomorph,
     "vbf_discriminator_input_variables": dnn_vars.vbf_discriminator_boosted_dnn_input_variables,
     "max_num_jets_vbf_discriminator": 2,

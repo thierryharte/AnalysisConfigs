@@ -472,7 +472,7 @@ bkg_morphing_dnn_SigBkgVariables_input_variables = OrderedDict(
 
 bkg_morphing_boosted_dnn_input_variables_txbbwps_noH1mass = OrderedDict(
     {
-        "n_vbf_cand_jets": ["events", "nJetGoodVBFGood"],
+        "n_vbf_cand_jets": ["events", "nJetGoodVBF"],
         "vbf_cand_jets_pt_jet0": ["JetGoodVBFGood:0", "pt"],
         "vbf_cand_jets_eta_jet0": ["JetGoodVBFGood:0", "eta"],
         "vbf_cand_jets_phi_jet0": ["JetGoodVBFGood:0", "phi"],
@@ -692,7 +692,7 @@ sig_bkg_boosted_dnn_input_variables_other_group_txbb_wp_txbbwp_nomet_h1txbb_nomo
         "higgs2_reco_pt": ["HiggsSubLeading", "pt"],
         "higgs2_reco_eta": ["HiggsSubLeading", "eta"],
         "higgs2_reco_phi": ["HiggsSubLeading", "phi"],
-        # "higgs2_reco_mass": ["HiggsSubLeading", "mass"],
+        "higgs2_reco_mass": ["HiggsSubLeading", "mass"],
         # "higgs2_btag_dig": ["HiggsSubLeading", "btagBBTXbb"],
         # "higgs2_btag_morph": ["HiggsSubLeading", "btagBBTXbb_morph_5wp"],
         "higgs2_centrality": ["HiggsSubLeading", "centrality"],

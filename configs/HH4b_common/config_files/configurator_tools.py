@@ -285,7 +285,7 @@ def create_DNN_columns_list(run2, flatten, columns_dict, btag=True):
     return column_list
 
 
-def define_single_category(category_name, wide_cr=False, ggf_vbf_threshold=False, full_sideband=False, region_setting="40GeV", lead_sublead="sublead", optimised_cuts=False, score_suffix=""):
+def define_single_category(category_name, wide_cr=False, ggf_vbf_threshold=False, full_sideband=False, region_setting="40GeV", lead_sublead="sublead", optimised_cuts=False, score_suffix="", ef_bothhiggs_cut=True):
     """
     Define a single category for the analysis.
 
@@ -310,7 +310,7 @@ def define_single_category(category_name, wide_cr=False, ggf_vbf_threshold=False
                 cut_list.append(cuts.hh4b_boosted_TXbb_signal(region_setting))
             else:
                 cut_list.append(cuts.hh4b_boosted_TXbb_control(region_setting))
-            cut_list.append(cuts.hh4b_boosted_mass_ttbar(region_setting))
+            cut_list.append(cuts.hh4b_boosted_mass_ttbar(region_setting, ef_bothhiggs_cut))
         elif "boosted_signal" in category_name:
             cut_list.append(cuts.hh4b_boosted_TXbb_signal(region_setting))
             if "sideband" in category_name:
@@ -423,6 +423,7 @@ def define_categories(
     morphing_direction="btag",
     fit_sidebands=False,
     no_dnn_ggf_cat_cut=False,
+    ef_bothhiggs_cut=True,
 ):
     """Define the categories for the analysis."""
     categories_dict = {}
@@ -431,7 +432,7 @@ def define_categories(
         if morphing_direction not in ("btag", "mass"):
             raise ValueError(f"Unknown bkg_morphing_direction '{morphing_direction}', expected 'btag' or 'mass'")
         # All ABCD regions must share the same region definition, otherwise the regions are inconsistent
-        region_kwargs = dict(full_sideband=full_sideband, region_setting=region_setting, lead_sublead=lead_sublead, optimised_cuts=optimised_cuts)
+        region_kwargs = dict(full_sideband=full_sideband, region_setting=region_setting, lead_sublead=lead_sublead, optimised_cuts=optimised_cuts, ef_bothhiggs_cut=ef_bothhiggs_cut)
         # The signal categories cut on the DNN scores (optimised cuts) or, without optimised cuts, on the BDT scores.
         # If neither is available, only the ABCD regions are defined.
         signal_categories = bool(optimised_cuts) or bool(bdt_model)
@@ -517,7 +518,8 @@ def define_categories(
             if bkg_morphing_dnn:
                 categories_dict |= define_single_category("boosted_control_ttbar_region_F_postW", **region_kwargs)
             if signal_categories:
-                for cat in ("cat1", "cat2", "cat3", "catvbf", "catqcd"):
+                subcats = ("cat1", "cat2", "cat3", "catvbf", "catqcd") if not no_dnn_ggf_cat_cut else ("cat95", "cat80", "cat65", "cat09vbf")
+                for cat in subcats:
                     categories_dict |= define_single_category(f"boosted_signal_sideband_region_C_{cat}", score_suffix="_qcdsb", **region_kwargs)
                     categories_dict |= define_single_category(f"boosted_signal_ttbar_region_E_{cat}", score_suffix="_ttsb", **region_kwargs)
                     if bkg_morphing_dnn:

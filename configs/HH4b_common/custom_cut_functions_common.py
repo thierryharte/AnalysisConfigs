@@ -188,6 +188,26 @@ def hh4b_boosted_lepton_veto(events, params, **kwargs):
     mask = lepton_veto(events, params, **kwargs)
     return ak.where(ak.is_none(mask), False, mask)
 
+def hh4b_boosted_higgs_window(events, params, **kwargs):
+    """Cut on one variable of H1 and/or H2 (FatJetGoodSelected[:, 0] and [:, 1]), used for the cutflow
+    alignment with approach 1. Strict cuts (min < x < max), as approach 1.
+
+    params:
+        variable: field of FatJetGoodSelected (e.g. "pt", "msoftdrop", "btagBBTXbb", "mass")
+        lead_min, lead_max, sublead_min, sublead_max: bounds; a missing or None bound is not applied.
+            If no bound of a jet is given, that jet is not required to exist.
+    Events with fewer selected jets than required fail.
+    """
+    fatjets = ak.pad_none(events["FatJetGoodSelected"], 2, axis=1)
+    mask = ak.ones_like(events["nFatJetGoodSelected"], dtype=bool)
+    for idx, prefix in ((0, "lead"), (1, "sublead")):
+        value = fatjets[params["variable"]][:, idx]
+        if params.get(f"{prefix}_min") is not None:
+            mask = mask & (value > params[f"{prefix}_min"])
+        if params.get(f"{prefix}_max") is not None:
+            mask = mask & (value < params[f"{prefix}_max"])
+    return ak.fill_none(mask, False)
+
 def hh4b_boosted_SR_cuts(events, params, **kwargs):
     # further splits after passing the boosted preselection, here I assume that the two candidate jets are present
     lead_jet, sublead_jet = events["FatJetGoodSelected"][:, 0], events["FatJetGoodSelected"][:, 1]
@@ -334,8 +354,12 @@ def hh4b_boosted_mass_ttbar(events, params, **kwargs):
     low = params["upper"]
     high = params["upper"] + params["sideband_size"]
     mask = ak.ones_like(events["HiggsLeading"]["mass"], dtype=bool)
-    for higgs in ("HiggsLeading", "HiggsSubLeading"):
-        mass = events[higgs]["mass"]
+    if params["ef_bothhiggs_cut"]:
+        for higgs in ("HiggsLeading", "HiggsSubLeading"):
+            mass = events[higgs]["mass"]
+            mask = mask & (mass > low) & (mass < high)
+    else:
+        mass = events["HiggsLeading"]["mass"]
         mask = mask & (mass > low) & (mass < high)
     return ak.fill_none(mask, False)
 
@@ -401,7 +425,7 @@ def hh4b_boosted_category_09vbf(events, params, **kwargs):
     mjj = events["mjjJetGoodVBFGood"]
     deta = events["detaJetGoodVBFGood"]
     cat_mask = (
-            mjj > 400 & deta > 3.5 & bdt_vbf > 0.9
+            (mjj > 400) & (deta > 3.5) & (bdt_vbf > 0.9)
             )
     return cat_mask
 
@@ -411,15 +435,15 @@ def hh4b_boosted_category_95(events, params, **kwargs):
         txbb = events["HiggsSubLeading"]["btagBBTXbb"]
     else:
         txbb = events["HiggsSubLeading"]["btagBBTXbb_morph"]
-    return ~hh4b_boosted_category_09vbf(events, params) & txbb > 0.95
+    return (~hh4b_boosted_category_09vbf(events, params)) & (txbb >= 0.95)
 
 
-def hh4b_boosted_category_8(events, params, **kwargs):
+def hh4b_boosted_category_80(events, params, **kwargs):
     if not params["txbb_morph"]:
         txbb = events["HiggsSubLeading"]["btagBBTXbb"]
     else:
         txbb = events["HiggsSubLeading"]["btagBBTXbb_morph"]
-    return ~hh4b_boosted_category_09vbf(events, params) & txbb > 0.80
+    return (~hh4b_boosted_category_09vbf(events, params)) & (txbb < 0.95) & (txbb >= 0.80)
 
 
 def hh4b_boosted_category_65(events, params, **kwargs):
@@ -427,7 +451,7 @@ def hh4b_boosted_category_65(events, params, **kwargs):
         txbb = events["HiggsSubLeading"]["btagBBTXbb"]
     else:
         txbb = events["HiggsSubLeading"]["btagBBTXbb_morph"]
-    return ~hh4b_boosted_category_09vbf(events, params) & txbb > 0.65
+    return (~hh4b_boosted_category_09vbf(events, params)) & (txbb < 0.80) & (txbb >= 0.65)
 
 
 def hh4b_boosted_background(events, params, **kwargs):

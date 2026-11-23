@@ -32,7 +32,7 @@ parser.add_argument("-i", "--input-dir", type=str, required=True, help="Director
 parser.add_argument("-o", "--output", type=str, default="plots_boosted_SR", help="Output directory")
 parser.add_argument("-c", "--categories", type=str, nargs="+", default=["catvbf", "cat1", "cat2", "cat3", FULL_SR],
                     help=f"Signal-region categories to plot ('{FULL_SR}' = inclusive signal region D)")
-parser.add_argument("-u", "--unblind", type=str, nargs="*", default=["cat3", "full"], help="Categories in which data is shown")
+parser.add_argument("-u", "--unblind", type=str, nargs="*", default=["qcdsb_cat95", "qcdsb_cat80", "qcdsb_cat65", "qcdsb_cat09vbf", "ttsb_cat95", "ttsb_cat80", "ttsb_cat65", "ttsb_cat09vbf", "cat3", "cat65", "full"], help="Categories in which data is shown")
 parser.add_argument("-w", "--workers", type=int, default=8, help="Number of workers")
 parser.add_argument("-l", "--linear", action="store_true", help="Linear y scale", default=False)
 parser.add_argument("-ov", "--only-vars", type=str, nargs="+", default=None, help="Only plot columns containing one of these substrings")
@@ -45,7 +45,9 @@ NUMBER_OF_BINS = 20
 PAD_VALUE = -999
 
 SIG_REGION_FULL = "boosted_signal_region_D"
-BKG_REGION_FULL = "boosted_control_region_B_postW"
+BKG_REGION_FULL = "boosted_control_region_B"
+TT_SIG_REGION_FULL = "boosted_signal_ttbar_region_E"
+TT_BKG_REGION_FULL = "boosted_control_ttbar_region_F"
 NORM_NUM_REGION = "boosted_signal_sideband_region_C"
 NORM_DEN_REGION = "boosted_control_sideband_region_A_postW"
 
@@ -59,9 +61,20 @@ SKIP_VARS = ("weight", "events_event", "year")
 def sig_region(category):
     return SIG_REGION_FULL if category == FULL_SR else f"{SIG_REGION_FULL}_{category}"
 
-
 def bkg_region(category):
-    return BKG_REGION_FULL if category == FULL_SR else f"boosted_control_region_B_{category}_postW"
+    return BKG_REGION_FULL if category == FULL_SR else f"{BKG_REGION_FULL}_{category}_postW"
+
+def tt_sig_region(category):
+    return TT_SIG_REGION_FULL if category == FULL_SR else f"{TT_SIG_REGION_FULL}_{category}"
+
+def tt_bkg_region(category):
+    return TT_BKG_REGION_FULL if category == FULL_SR else f"{TT_BKG_REGION_FULL}_{category}_postW"
+
+def qcd_sig_region(category):
+    return NORM_NUM_REGION if category == FULL_SR else f"{NORM_NUM_REGION}_{category}"
+
+def qcd_bkg_region(category):
+    return NORM_DEN_REGION if category == FULL_SR else f"{NORM_DEN_REGION}_{category}"
 
 
 outputdir = args.output
@@ -86,7 +99,11 @@ def _list_files(selector):
 
 data_categories = {NORM_NUM_REGION, NORM_DEN_REGION}
 data_categories |= {bkg_region(c) for c in args.categories}
+data_categories |= {tt_bkg_region(c) for c in args.categories}
+data_categories |= {qcd_bkg_region(c) for c in args.categories}
 data_categories |= {sig_region(c) for c in args.categories if c in args.unblind}
+data_categories |= {tt_sig_region(c) for c in args.categories}
+data_categories |= {qcd_sig_region(c) for c in args.categories}
 tt_categories = {NORM_NUM_REGION} | {sig_region(c) for c in args.categories}
 
 print(f"Loading data categories: {sorted(data_categories)}")

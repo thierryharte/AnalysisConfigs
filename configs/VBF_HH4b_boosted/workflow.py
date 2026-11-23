@@ -321,7 +321,7 @@ class VBFHH4bProcessor(HH4bCommonProcessor):
             self.events["nJetGoodVBF"] = ak.num(self.events.JetGoodVBF, axis=1)
             self.events["nJetGoodCloseToFatJet"] = ak.num(self.events.JetGoodCloseToFatJet, axis=1)
             self.events["nJetGoodVBFEnergyOrderedPadded"] = ak.sum(~ak.is_none(self.events.JetGoodVBFEnergyOrderedPadded, axis=1), axis=1)
-            self.events["nJetGoodVBFGood"] = ak.num(self.events.JetGoodVBF, axis=1)
+            self.events["nJetGoodVBFGood"] = ak.num(self.events.JetGoodVBFGood, axis=1)
             self.events["nJet"] = ak.num(self.events.JetGoodVBF, axis=1)
 
     def process_extra_after_presel(self, variation):  # -> ak.Array:
@@ -362,9 +362,10 @@ class VBFHH4bProcessor(HH4bCommonProcessor):
         )
         no_shift = ak.zeros_like(shift_abcd)
         qcd_shift = (shift_abcd, no_shift) if self.lead_sublead == "lead" else (no_shift, shift_abcd)
+        tt_shift = (shift_abcd, no_shift) if self.lead_sublead == "lead" else (no_shift, shift_abcd)
         return {
             "_qcdsb": qcd_shift,
-            "_ttsb": (no_shift - size, no_shift - size),
+            "_ttsb": tt_shift,
         }
 
     def build_mass_shifted_events(self, shift_lead, shift_sublead):

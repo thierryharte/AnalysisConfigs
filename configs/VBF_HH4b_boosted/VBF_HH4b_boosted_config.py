@@ -85,7 +85,7 @@ variables_dict = get_variables_dict(
 FIT_VARIABLES = [
     "sig_bkg_dnn_score_VBFvsBKG",
     "sig_bkg_dnn_score_ggFvsBKG",
-    "HiggsSubLeading_mass"
+    "SubLeadingHiggs_mass"
 ]
 # Every other variable: experimental variations only, no lhe_scale / lhe_pdf
 NON_THEORY_VARIATIONS = [
@@ -203,6 +203,7 @@ categories_dict = define_categories(
     morphing_direction=config_options_dict["bkg_morphing_direction"],
     fit_sidebands=config_options_dict["boosted_fit_sidebands"],
     no_dnn_ggf_cat_cut=config_options_dict["boosted_no_ggf_cat_cut"],
+    ef_bothhiggs_cut=config_options_dict["boosted_EF_bothHiggs_cut"],
 )
 
 if BASELINE:
@@ -268,7 +269,7 @@ else:
                 # "JetGoodVBF": ["pt", "eta", "phi", "mass"],
                 # "JetGoodCloseToFatJet": ["pt", "eta", "phi", "mass"],
                 "JetGoodVBFGood": ["pt", "eta", "phi", "mass"],
-                "events": ["HT_jetJetGoodVBF", "HT_jetJetGood", "nJetGood", "event", "mjjJetGoodVBFGood", "detaJetGoodVBFGood", "HiggsLeadingByHiggsSubLeadingPt", "era", "nJetGoodVBFGood"],
+                "events": ["HT_jetJetGoodVBF", "HT_jetJetGood", "nJetGood", "event", "mjjJetGoodVBFGood", "detaJetGoodVBFGood", "HiggsLeadingByHiggsSubLeadingPt", "era", "nJetGoodVBFGood", "nJetGoodVBF"],
                 # "JetGoodVBFNearHiggsLeading": ["pt", "eta", "phi", "mass"],
                 # "JetGoodVBFNearHiggsSubLeading": ["pt", "eta", "phi", "mass"],
                 # "FatJetGoodSelected": ["pt", "eta", "phi", "msoftdrop", "mass_orig", "mass", "btagBBTXbb"],

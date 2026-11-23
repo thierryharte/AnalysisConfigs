@@ -52,7 +52,7 @@ defaults.register_configuration_dir("config_dir", localdir)
 year = ["2024"]
 parameters = defaults.merge_parameters_from_files(
     default_parameters,
-    f"{localdir}/../HH4b_common/params/object_preselection_{config_options_dict['approach']}_approach.yaml",
+    f"{localdir}/../HH4b_common/params/object_preselection_boosted_cutflow_approach.yaml",
     f"{localdir}/../HH4b_common/params/triggers_boosted.yaml",
     f"{localdir}/../HH4b_common/params/variations.yaml",
     f"{localdir}/../HH4b_common/params/btagging_multipleWP.yaml",
@@ -300,21 +300,52 @@ yield_column_list = get_columns_list(
     }
 )
 
+# Cutflow in the order of approach 1 (A1): MET filters -> jet veto map -> lepton veto ->
+# H1/H2 pT -> HLT -> H1 msd -> H1 pT -> TXbb -> mass. Each step adds its cuts to all previous ones;
+# the first step is "MET_filter" (below). A1's skim requirements (jet multiplicity, b-tag
+# preselection) are implied by the later cuts.
+cutflow_steps = [
+    ("Jet_Veto_map+MET_filters", [eventFlags, cuts.hh4b_JetVetoMap]),
+    ("0lep", [cuts.hh4b_boosted_lepton_veto]),
+    ("h1h2_pt250", [cuts.hh4b_boosted_cutflow_h1h2_pt250]),
+    ("hlt", [cuts.hh4b_boosted_cutflow_hlt]),  # A1 paths
+    ("h1_msd50", [cuts.hh4b_boosted_cutflow_h1_msd]),
+    ("h1_pt300", [cuts.hh4b_boosted_cutflow_h1_pt300]),
+    ("txbb", [cuts.hh4b_boosted_cutflow_txbb]),
+    ("mass", [cuts.hh4b_boosted_cutflow_mass]),
+]
+cumulative_categories = {}
+cuts_so_far = []
+for step_name, step_cuts in cutflow_steps:
+    cuts_so_far = cuts_so_far + step_cuts
+    cumulative_categories[step_name] = cuts_so_far
+# the HLT step with our trigger list (triggers_boosted.yaml) instead of A1's
+cumulative_categories["hlt_ours"] = cumulative_categories["h1h2_pt250"] + [get_HLTsel()]
+
+categories_dict = {
+    "passthrough": [passthrough],
+    # single requirements, nothing else cut ("alone / all" column of A1/A2)
+    "MET_filter": [eventFlags],
+    "Jet_Veto_map": [cuts.hh4b_JetVetoMap],
+    "lepton_veto": [cuts.hh4b_boosted_lepton_veto],
+    "2AK8Jets": [cuts.hh4b_boosted_2fatjets],
+    "hlt_A1_alone": [cuts.hh4b_boosted_cutflow_hlt],
+    "hlt_ours_alone": [get_HLTsel()],
+    # cumulative cutflow
+    **cumulative_categories,
+}
+
 bysample_bycategory_column_dict = {}
 for sample in sample_list:
     bysample_bycategory_column_dict[sample] = {
         "inclusive": [],
         "bycategory": {
-            "passthrough": column_list
-            + (mc_only_column_list if "DATA" not in sample else []),
-            "MET_filter": yield_column_list,
-            "Jet_Veto_map":  yield_column_list,
-            "Jet_Veto_map+MET_filters":  yield_column_list,
-            "2AK8Jets":  yield_column_list,
-            "2AK8Jets+Jet_Veto_map+MET_filters":  yield_column_list,
-            "0lep":  yield_column_list,
-            "ak8bbcut":  yield_column_list,
-
+            cat: (
+                column_list + (mc_only_column_list if "DATA" not in sample else [])
+                if cat == "passthrough"
+                else yield_column_list
+            )
+            for cat in categories_dict
         },
     }
 
@@ -345,16 +376,7 @@ cfg = Configurator(
     workflow_options=config_options_dict,
     skim=[],  # cuts.skimming_cut_list(config_options_dict),
     preselections=[],  # preselection,
-    categories={
-        "passthrough": [passthrough],
-        "MET_filter": [eventFlags],
-        "Jet_Veto_map": [cuts.hh4b_JetVetoMap],
-        "Jet_Veto_map+MET_filters": [eventFlags, cuts.hh4b_JetVetoMap],
-        "2AK8Jets": [cuts.hh4b_boosted_2fatjets],
-        "2AK8Jets+Jet_Veto_map+MET_filters": [eventFlags, cuts.hh4b_JetVetoMap, cuts.hh4b_boosted_2fatjets],
-        "0lep": [eventFlags, cuts.hh4b_JetVetoMap, cuts.hh4b_boosted_2fatjets, cuts.hh4b_boosted_lepton_veto],
-        "ak8bbcut": [eventFlags, cuts.hh4b_JetVetoMap, cuts.hh4b_boosted_2fatjets, cuts.hh4b_boosted_lepton_veto, cuts.hh4b_boosted_baseline(config_options_dict["region_setting"])],
-        },
+    categories=categories_dict,
     weights_classes=common_weights
     + [bkg_morphing_dnn_weight],
     weights={

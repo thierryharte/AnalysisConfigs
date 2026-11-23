@@ -2,6 +2,7 @@ from . import custom_cut_functions_common as cuts_f
 from pocket_coffea.lib.cut_definition import Cut
 from pocket_coffea.lib.cut_functions import (
     get_HLTsel,
+    get_HLTsel_custom,
     get_L1sel,
     goldenJson,
     eventFlags,
@@ -196,6 +197,45 @@ def hh4b_boosted_baseline(region_setting="40GeV"):
 )
 
 
+# ===== Cutflow alignment with approach 1 (VBF_HH4b_boosted_cutflow.py only) =====
+# H1 / H2 = FatJetGoodSelected[:, 0] / [:, 1] (the two highest-TXbb jets of the pool, see
+# object_preselection_boosted_cutflow_approach.yaml). All cuts strict, as approach 1.
+hh4b_boosted_cutflow_hlt = get_HLTsel_custom(
+    ["AK8PFJet230_SoftDropMass40_PNetBB0p06", "AK8PFJet380_SoftDropMass30", "AK8PFJet500"]
+)
+
+hh4b_boosted_cutflow_h1h2_pt250 = Cut(
+    name="hh4b_boosted_cutflow_h1h2_pt250",
+    params={"variable": "pt", "lead_min": 250, "sublead_min": 250},
+    function=cuts_f.hh4b_boosted_higgs_window,
+)
+
+hh4b_boosted_cutflow_h1_msd = Cut(
+    name="hh4b_boosted_cutflow_h1_msd",
+    params={"variable": "msoftdrop", "lead_min": 50},
+    function=cuts_f.hh4b_boosted_higgs_window,
+)
+
+hh4b_boosted_cutflow_h1_pt300 = Cut(
+    name="hh4b_boosted_cutflow_h1_pt300",
+    params={"variable": "pt", "lead_min": 300},
+    function=cuts_f.hh4b_boosted_higgs_window,
+)
+
+hh4b_boosted_cutflow_txbb = Cut(
+    name="hh4b_boosted_cutflow_txbb",
+    params={"variable": "btagBBTXbb", "lead_min": 0.65, "sublead_min": 0.05},
+    function=cuts_f.hh4b_boosted_higgs_window,
+)
+
+# "mass" of the FatJets = raw mass x GloParT massCorrGeneric (workflow.py), as approach 1 (v4)
+hh4b_boosted_cutflow_mass = Cut(
+    name="hh4b_boosted_cutflow_mass",
+    params={"variable": "mass", "lead_min": 50, "lead_max": 200, "sublead_min": 50, "sublead_max": 200},
+    function=cuts_f.hh4b_boosted_higgs_window,
+)
+
+
 hh4b_boosted_inclusive = Cut(
     name="hh4b_boosted_inclusive",
     params={},
@@ -270,11 +310,11 @@ def boosted_mass_window(region_setting):
     return {"lower": 100, "upper": 150, "sideband_size": 50}
 
 
-def hh4b_boosted_mass_ttbar(region_setting):
+def hh4b_boosted_mass_ttbar(region_setting, ef_bothhiggs_cut):
     """ttbar sideband: both Higgs candidate masses in [upper, upper + sideband_size] (150-200 GeV for 50GeV)."""
     return Cut(
         name="hh4b_boosted_mass_ttbar",
-        params=boosted_mass_window(region_setting),
+        params=boosted_mass_window(region_setting) | {"ef_bothhiggs_cut": ef_bothhiggs_cut},
         function=cuts_f.hh4b_boosted_mass_ttbar,
     )
 

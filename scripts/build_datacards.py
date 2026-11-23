@@ -132,6 +132,13 @@ parser.add_argument(
     default=False,
 )
 parser.add_argument(
+    "-ndnn",
+    "--no-dnn-cuts",
+    action="store_true",
+    help="Changes subregions to not be defined by the ggf dnn score",
+    default=False,
+)
+parser.add_argument(
     "--qcd-ttsb",
     choices=["lnN", "shared"],
     default="lnN",
@@ -238,9 +245,15 @@ else:
 # region_info: {datacard region: {"kind": "SR" / "QCDsb" / "TTsb", "category": category}}
 region_info = {}
 if args.boosted:
-    region_name_list = ["catvbf", "cat1", "cat2", "cat3"]
-    sig_region_name = ["boosted_signal_region_D_catvbf", "boosted_signal_region_D_cat1", "boosted_signal_region_D_cat2", "boosted_signal_region_D_cat3"]
-    bkg_region_name = ["boosted_control_region_B_catvbf_postW", "boosted_control_region_B_cat1_postW", "boosted_control_region_B_cat2_postW", "boosted_control_region_B_cat3_postW"]
+    if args.no_dnn_cuts:
+        region_name_list = ["cat09vbf", "cat95", "cat80", "cat65"]
+    else:
+        region_name_list = ["catvbf", "cat1", "cat2", "cat3"]
+    sig_region_name = []
+    bkg_region_name = []
+    for reg in region_name_list:
+        sig_region_name.append(f"boosted_signal_region_D_{reg}")
+        bkg_region_name.append(f"boosted_control_region_B_{reg}_postW")
     region_definitions = {}
     # The global normalisation of the QCD template is always taken from C / A_postW (inclusive)
     norm_regions = {
@@ -248,24 +261,34 @@ if args.boosted:
         "bkg_control_region_name": "boosted_control_sideband_region_A_postW",
     }
     for name, sig, bkg in zip(region_name_list, sig_region_name, bkg_region_name):
+        if args.no_dnn_cuts:
+            if "vbf" in name:
+                fit_var = "sig_bkg_dnn_score_VBFvsBKG"
+            else:
+                fit_var = "sig_bkg_dnn_score_ggFvsBKG"
+        else:
+            fit_var = "SubLeadingHiggsMass"
         region_definitions[f"HH4b_merged_{name}"] = {
-                "fit_variable": "SubLeadingHiggsMass",
+                "fit_variable": fit_var,
                 "sig_region_name": sig,
                 "bkg_region_name": bkg,
                 **norm_regions,
                 }
-        region_info[f"HH4b_merged_{name}"] = {"kind": "SR", "category": name}
+        region_info[f"HH4b_merged_{name}"] = {
+                "kind": "SR", "category": name,
+                "fit_range": (0.9, 1.0) if (args.no_dnn_cuts and "vbf" in name) else args.fit_range,
+                }
         if args.fit_sidebands:
             # One-bin sideband cards (rebinned to a single bin below)
             region_definitions[f"HH4b_qcdsb_{name}"] = {
-                    "fit_variable": "SubLeadingHiggsMass",
+                    "fit_variable": fit_var,
                     "sig_region_name": f"boosted_signal_sideband_region_C_{name}",
                     "bkg_region_name": f"boosted_control_sideband_region_A_{name}_postW",
                     **norm_regions,
                     }
             region_info[f"HH4b_qcdsb_{name}"] = {"kind": "QCDsb", "category": name}
             region_definitions[f"HH4b_ttsb_{name}"] = {
-                    "fit_variable": "SubLeadingHiggsMass",
+                    "fit_variable": fit_var,
                     "sig_region_name": f"boosted_signal_ttbar_region_E_{name}",
                     "bkg_region_name": f"boosted_control_ttbar_region_F_{name}_postW",
                     **norm_regions,
@@ -745,9 +768,10 @@ if __name__ == "__main__":
         histograms_dict = {}
         for key, sob_hist in coffea_file["variables"].items():
             if value["fit_variable"] in key:
-                if args.fit_range is not None:
+                fit_range = region_info[region_name].get("fit_range", args.fit_range) if kind == "SR" else None
+                if fit_range is not None:
                     sob_hist = {
-                        sample: {dataset: cut_range(h, *args.fit_range) for dataset, h in datasets.items()}
+                        sample: {dataset: cut_range(h, *fit_range) for dataset, h in datasets.items()}
                         for sample, datasets in sob_hist.items()
                     }
                 if kind != "SR":
@@ -978,7 +1002,12 @@ if __name__ == "__main__":
             card_paths[hist_cat].append((region_name, card_name))
 
             if args.rate_params:
-                rate_params = [(f"rate_ttbar_{category}", list(bg_mc.keys()))]
+                merge_ttbar = True
+                if ("cat1" in category) or ("cat2" in category) and merge_ttbar:
+                    cat_ttbar = "cat12vbf"
+                else:
+                    cat_ttbar = category
+                rate_params = [(f"rate_ttbar_{cat_ttbar}", list(bg_mc.keys()))]
                 if qcd_has_rate_param:
                     rate_params.append((f"rate_QCD_{category}", data_driven_processes))
                 add_rate_params(f"{args.output}/{hist_cat}/{card_name}", rate_params)

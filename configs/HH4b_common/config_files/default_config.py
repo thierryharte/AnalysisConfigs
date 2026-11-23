@@ -325,9 +325,9 @@ default_config_options_dict = {
     "bdt_model": "",
     "boosted_full_sideband": False,
     # Size of the signal and control regions in the boosted topology
-    "region_setting": "40GeV",
+    "region_setting": "50GeV",
     # Boosted region definition either by the leading or subleading Higgs mass
-    "lead_sublead": "sublead",
+    "lead_sublead": "lead",
     # Direction of the boosted background morphing in the ABCD plane:
     #   "btag" : along the subleading TXbb, trained A -> C (mass sideband) and applied to B
     #            (defines `boosted_control_region_B_postW`)
@@ -341,5 +341,6 @@ default_config_options_dict = {
     # The categories in the sidebands use the DNN/BDT scores evaluated with the Higgs masses shifted into the
     # signal window (`*_qcdsb` and `*_ttsb` scores). Only for bkg_morphing_direction "btag" and the lower sideband.
     "boosted_fit_sidebands": False,
+    "boosted_EF_bothHiggs_shift": True,
     "boosted_no_ggf_cat_cut": False,
 } | default_onnx_model_dict

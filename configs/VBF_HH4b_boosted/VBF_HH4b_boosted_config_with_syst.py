@@ -264,7 +264,7 @@ else:
                 # "JetGoodVBF": ["pt", "eta", "phi", "mass"],
                 # "JetGoodCloseToFatJet": ["pt", "eta", "phi", "mass"],
                 "JetGoodVBFGood": ["pt", "eta", "phi", "mass"],
-                "events": ["HT_jetJetGoodVBF", "HT_jetJetGood", "nJetGood", "event", "mjjJetGoodVBFGood", "detaJetGoodVBFGood", "HiggsLeadingByHiggsSubLeadingPt", "era", "nJetGoodVBFGood"],
+                "events": ["HT_jetJetGoodVBF", "HT_jetJetGood", "nJetGood", "event", "mjjJetGoodVBFGood", "detaJetGoodVBFGood", "HiggsLeadingByHiggsSubLeadingPt", "era", "nJetGoodVBFGood", "nJetGoodVBF"],
                 # "JetGoodVBFNearHiggsLeading": ["pt", "eta", "phi", "mass"],
                 # "JetGoodVBFNearHiggsSubLeading": ["pt", "eta", "phi", "mass"],
                 # "FatJetGoodSelected": ["pt", "eta", "phi", "msoftdrop", "mass_orig", "mass", "btagBBTXbb"],

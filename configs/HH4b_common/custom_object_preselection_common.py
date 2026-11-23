@@ -13,19 +13,25 @@ def lepton_selection(events, lepton_flavour, params):
     passes_pt = leptons.pt > cuts["pt"]
 
     # Requirements on the impact parameters
+    # abs_impact_parameters: True uses |eta|, |dxy| and |dz| (as approach 1 and 2 do).
+    # Default False keeps the old behaviour (signed values) for the configs that rely on it.
+    use_abs = cuts.get("abs_impact_parameters", False)
+    lep_eta = abs(leptons.eta) if use_abs else leptons.eta
+    lep_dxy = abs(leptons.dxy) if use_abs else leptons.dxy
+    lep_dz = abs(leptons.dz) if use_abs else leptons.dz
     if "eta_threshold" in cuts.keys():
-        mask_highEta = leptons.eta > cuts["eta_threshold"]
+        mask_highEta = lep_eta > cuts["eta_threshold"]
         threshold_dxy = ak.where(mask_highEta, cuts["dxy_highEta"], cuts["dxy_lowEta"])
         threshold_dz = ak.where(mask_highEta, cuts["dz_highEta"], cuts["dz_lowEta"])
-        passes_dxy = leptons.dxy < threshold_dxy
-        passes_dz = leptons.dz < threshold_dz
+        passes_dxy = lep_dxy < threshold_dxy
+        passes_dz = lep_dz < threshold_dz
     else:
         if "dxy" in cuts.keys():
-            passes_dxy = leptons.dxy < cuts["dxy"]
+            passes_dxy = lep_dxy < cuts["dxy"]
         else:
             passes_dxy = ak.ones_like(leptons.dxy, dtype=bool)
         if "dz" in cuts.keys():
-            passes_dz = leptons.dz < cuts["dz"]
+            passes_dz = lep_dz < cuts["dz"]
         else:
             passes_dz = ak.ones_like(leptons.dz, dtype=bool)
 
