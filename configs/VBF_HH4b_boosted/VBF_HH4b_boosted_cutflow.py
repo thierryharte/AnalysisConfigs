@@ -89,7 +89,7 @@ preselection = define_preselection(config_options_dict)
 
 # Define the samples to process
 sample_ggF_list = [
-    "GluGlutoHHto4B_kl-1p00_kt-1p00_c2-0p00",
+    # "GluGlutoHHto4B_kl-1p00_kt-1p00_c2-0p00",
     # "GluGlutoHHto4B_kl-m2p00_kt-1p00_c2-0p00_skimmed",
     # "GluGlutoHHto4B_kl-m1p00_kt-1p00_c2-0p00_skimmed",
     # "GluGlutoHHto4B_kl-5p00_kt-1p00_c2-0p00_skimmed",
@@ -296,7 +296,7 @@ mc_only_column_list = get_columns_list(
 )
 yield_column_list = get_columns_list(
     {
-        "events": ["event", "luminosityBlock"],
+        "events": ["event", "luminosityBlock", "run"],
     }
 )
 
