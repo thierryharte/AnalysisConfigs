@@ -135,15 +135,24 @@ parser.add_argument(
     "-ndnn",
     "--no-dnn-cuts",
     action="store_true",
-    help="Changes subregions to not be defined by the ggf dnn score",
-    default=False,
+    help="Subregions not defined by the ggf dnn score (cat09vbf, cat95, cat80, cat65), fit in the DNN scores. "
+         "This is the default now, the flag is kept for backward compatibility.",
+    default=True,
+)
+parser.add_argument(
+    "-dnn",
+    "--dnn-cuts",
+    action="store_false",
+    dest="no_dnn_cuts",
+    help="Old subregions defined by the ggf dnn score (catvbf, cat1, cat2, cat3), fit in SubLeadingHiggsMass",
 )
 parser.add_argument(
     "--qcd-ttsb",
     choices=["lnN", "shared"],
-    default="lnN",
-    help="QCD normalisation in the ttbar sideband: 'lnN' = own lnN of --qcd-ttsb-unc around the ABCD prediction, "
-         "'shared' = the same rate_QCD_<cat> as in the signal region",
+    default="shared",
+    help="QCD normalisation in the ttbar sideband: 'shared' (default) = the same QCD rateParam as in the signal "
+         "region and QCD sideband of the category, 'lnN' = no rateParam, but an own lnN of --qcd-ttsb-unc around "
+         "the ABCD prediction",
 )
 parser.add_argument(
     "--qcd-ttsb-unc",
@@ -151,12 +160,65 @@ parser.add_argument(
     default=0.3,
     help="lnN uncertainty on the QCD prediction in the ttbar sideband (with --qcd-ttsb lnN)",
 )
+parser.add_argument(
+    "-mt",
+    "--merge-ttbar",
+    choices=["none", "all", "cat12"],
+    default="none",
+    help="Grouping of the ttbar rateParams (with --rate-params): 'none' (default) = one rate_ttbar_<cat> per "
+         "category, 'all' = a single rate_ttbar for all categories, 'cat12' = cat1 and cat2 share rate_ttbar_cat12, "
+         "the others stay per category",
+)
+parser.add_argument(
+    "-sq",
+    "--single-qcd-rate",
+    action="store_true",
+    help="With --rate-params: a single rate_QCD for all categories instead of one rate_QCD_<cat> per category",
+    default=False,
+)
+parser.add_argument(
+    "-nqn",
+    "--no-qcd-norm",
+    action="store_true",
+    help="Do not scale the data-driven QCD template with the normalisation factor (sum data - MC bkg) / sum "
+         "reweighted data; the template is used as it comes out of the reweighting and the QCD_norm_stat lnN is "
+         "dropped. Meant to be used with --rate-params (otherwise the QCD normalisation is fixed to the template).",
+    default=False,
+)
+parser.add_argument(
+    "-rr",
+    "--rate-param-range",
+    type=float,
+    nargs=2,
+    metavar=("LOW", "HIGH"),
+    default=(0, 5),
+    help="Range of the rateParams (default: 0 5). Consider a wider range with --no-qcd-norm.",
+)
+parser.add_argument(
+    "-mts",
+    "--merge-ttsb",
+    action="store_true",
+    help="With --fit-sidebands: a single one-bin ttbar sideband card (HH4b_ttsb_merged, E/F summed over all "
+         "categories) instead of one per category. Meant to be used with --merge-ttbar all (one rate_ttbar). "
+         "Per-category rateParams (e.g. rate_QCD_<cat>) enter the merged card as a formula rateParam, "
+         "sum_c f_c * rate_<cat>, with f_c the yield fraction of category c in the merged sideband.",
+    default=False,
+)
 
 args = parser.parse_args()
 if args.fit_sidebands:
     args.rate_params = True
 if (args.fit_sidebands or args.rate_params) and not args.boosted:
     parser.error("--fit-sidebands / --rate-params are only implemented for the boosted analysis (--boosted)")
+if (args.single_qcd_rate or args.merge_ttbar != "none") and not args.rate_params:
+    parser.error("--single-qcd-rate / --merge-ttbar need --rate-params (or --fit-sidebands)")
+if args.merge_ttsb and not args.fit_sidebands:
+    parser.error("--merge-ttsb needs --fit-sidebands")
+if args.merge_ttsb and args.merge_ttbar != "all":
+    logging.warning("--merge-ttsb without --merge-ttbar all: the merged ttbar sideband only constrains a "
+                    "yield-weighted sum of the per-category ttbar rateParams")
+if args.no_qcd_norm and not args.rate_params:
+    logging.warning("--no-qcd-norm without --rate-params: the QCD normalisation is fixed to the un-normalised template")
 if args.fit_range is not None and args.fit_range[0] >= args.fit_range[1]:
     parser.error(f"--fit-range: LOW must be smaller than HIGH, got {args.fit_range}")
 if args.single_bin:
@@ -255,6 +317,7 @@ if args.boosted:
         sig_region_name.append(f"boosted_signal_region_D_{reg}")
         bkg_region_name.append(f"boosted_control_region_B_{reg}_postW")
     region_definitions = {}
+    ttsb_to_merge = []  # --merge-ttsb: (category, fit variable)
     # The global normalisation of the QCD template is always taken from C / A_postW (inclusive)
     norm_regions = {
         "sig_control_region_name": "boosted_signal_sideband_region_C",
@@ -287,13 +350,32 @@ if args.boosted:
                     **norm_regions,
                     }
             region_info[f"HH4b_qcdsb_{name}"] = {"kind": "QCDsb", "category": name}
-            region_definitions[f"HH4b_ttsb_{name}"] = {
-                    "fit_variable": fit_var,
-                    "sig_region_name": f"boosted_signal_ttbar_region_E_{name}",
-                    "bkg_region_name": f"boosted_control_ttbar_region_F_{name}_postW",
-                    **norm_regions,
-                    }
-            region_info[f"HH4b_ttsb_{name}"] = {"kind": "TTsb", "category": name}
+            if args.merge_ttsb:
+                ttsb_to_merge.append((name, fit_var))
+            else:
+                region_definitions[f"HH4b_ttsb_{name}"] = {
+                        "fit_variable": fit_var,
+                        "sig_region_name": f"boosted_signal_ttbar_region_E_{name}",
+                        "bkg_region_name": f"boosted_control_ttbar_region_F_{name}_postW",
+                        **norm_regions,
+                        }
+                region_info[f"HH4b_ttsb_{name}"] = {"kind": "TTsb", "category": name}
+    # Merged ttbar sideband: E / F_postW summed over all categories, a single one-bin card. As only the yield
+    # enters (flow folded), the variable the histograms are taken from does not matter: with different fit
+    # variables per category (--no-dnn-cuts) the most common one is used, so the card is written to its directory.
+    if ttsb_to_merge:
+        fit_vars = [fit_var for _, fit_var in ttsb_to_merge]
+        fit_var = max(fit_vars, key=fit_vars.count)
+        merged_cat = "merged"
+        components = [(name, f"boosted_signal_ttbar_region_E_{name}", f"boosted_control_ttbar_region_F_{name}_postW")
+                      for name, _ in ttsb_to_merge]
+        region_definitions[f"HH4b_ttsb_{merged_cat}"] = {
+                "fit_variable": fit_var,
+                "sig_region_name": [c[1] for c in components],
+                "bkg_region_name": [c[2] for c in components],
+                **norm_regions,
+                }
+        region_info[f"HH4b_ttsb_{merged_cat}"] = {"kind": "TTsb", "category": merged_cat, "components": components}
 
 else:
     region_definitions = {
@@ -515,6 +597,32 @@ def process_yield(histograms, datasets, category, variation, meta_dict):
     return total
 
 
+def as_list(labels):
+    """A single region label or a list of them (regions summed, e.g. for the merged ttbar sideband) as a list"""
+    return [labels] if isinstance(labels, str) else list(labels)
+
+
+def summed_yield(histogram, labels):
+    """Nominal yield and variance (flow included) of a histogram, summed over the categories `labels`"""
+    value = variance = 0.0
+    for label in as_list(labels):
+        selection = {"cat": label}
+        if "variation" in histogram.axes.name:
+            selection["variation"] = "nominal"
+        total = histogram[selection].sum(flow=True)
+        value += total.value
+        variance += total.variance
+    return value, variance
+
+
+def sum_nested(entries):
+    """Sum a list of numbers or (nested) dicts of numbers key by key (sumw / cutflow of several regions)"""
+    if isinstance(entries[0], dict):
+        keys = dict.fromkeys(k for entry in entries for k in entry)
+        return {k: sum_nested([entry[k] for entry in entries if k in entry]) for k in keys}
+    return sum(entries[1:], copy.deepcopy(entries[0]))
+
+
 def compute_norm_factor(histograms, num_label, denom_label, mc_bkg_datasets=()):
     """Global normalisation factor (sum(data, num_label) - sum(MC bkg, num_label)) / sum(data, denom_label).
 
@@ -533,21 +641,18 @@ def compute_norm_factor(histograms, num_label, denom_label, mc_bkg_datasets=()):
     for datasets in histograms.values():
         for dataset, histogram in datasets.items():
             if dataset in mc_bkg_datasets:
-                selection = {"cat": num_label}
-                if "variation" in histogram.axes.name:
-                    selection["variation"] = "nominal"
-                total = histogram[selection].sum(flow=True)
-                sum_mc += total.value
-                var_mc += total.variance
+                value, variance = summed_yield(histogram, num_label)
+                sum_mc += value
+                var_mc += variance
                 continue
             if "DATA" not in dataset or dataset.endswith("_background"):
                 continue
-            total_num = histogram[{"cat": num_label}].sum(flow=True)
-            total_denom = histogram[{"cat": denom_label}].sum(flow=True)
-            sum_num += total_num.value
-            var_num += total_num.variance
-            sum_denom += total_denom.value
-            var_denom += total_denom.variance
+            value, variance = summed_yield(histogram, num_label)
+            sum_num += value
+            var_num += variance
+            value, variance = summed_yield(histogram, denom_label)
+            sum_denom += value
+            var_denom += variance
     if sum_denom == 0:
         raise ValueError(f"No data events in normalisation region {denom_label!r}")
     if sum_num - sum_mc <= 0:
@@ -570,8 +675,10 @@ def duplicate_category(histo, src_label, new_label, axis=0, scale=None):
     if not isinstance(cat_axis, hist.axis.StrCategory):
         raise TypeError(f"Axis {axis} is not a StrCategory axis")
 
-    if src_label not in cat_axis:
-        raise ValueError(f"Source label {src_label!r} not found in category axis")
+    src_labels = as_list(src_label)
+    for label in src_labels:
+        if label not in cat_axis:
+            raise ValueError(f"Source label {label!r} not found in category axis")
 
     # build a new histoogram with the extended categories
     new_cats = list(cat_axis) + [new_label]
@@ -593,17 +700,24 @@ def duplicate_category(histo, src_label, new_label, axis=0, scale=None):
         vals = histo.view(flow=True)[tuple(sl_old)]
         new_histo.view(flow=True)[tuple(sl_new)] = vals
 
-    # ---- duplicate requested category ----
-    idx_src = histo.axes[axis].index(src_label)
+    # ---- duplicate requested category (sum of the source categories, if several) ----
     idx_dst = new_histo.axes[axis].index(new_label)
-
-    sl_src = [slice(None)] * histo.ndim
     sl_dst = [slice(None)] * histo.ndim
-    sl_src[axis] = idx_src
     sl_dst[axis] = idx_dst
 
     # Copy, so that scaling does not modify the input histogram in place
-    vals = histo.view(flow=True)[tuple(sl_src)].copy()
+    vals = None
+    for label in src_labels:
+        sl_src = [slice(None)] * histo.ndim
+        sl_src[axis] = histo.axes[axis].index(label)
+        src_vals = histo.view(flow=True)[tuple(sl_src)]
+        if vals is None:
+            vals = src_vals.copy()
+        elif vals.dtype.names is None:
+            vals += src_vals
+        else:
+            for field in vals.dtype.names:
+                vals[field] += src_vals[field]
     if scale is None:
         new_histo.view(flow=True)[tuple(sl_dst)] = vals
     else:
@@ -647,26 +761,36 @@ def add_theory_acceptance_variations(histograms, processes_by_production, meta_d
 
 
 def create_new_region(coffea_file, cat_name, sig_region_name, bkg_region_name, fit_variable, sig_control_region_name, bkg_control_region_name):
-    """Create a new region in the coffea file, that contains all the regions we need for the analysis."""
+    """Create a new region in the coffea file, that contains all the regions we need for the analysis.
+
+    `sig_region_name` / `bkg_region_name` can also be lists of regions, which are then summed
+    (e.g. the merged ttbar sideband).
+    """
+    sig_regions, bkg_regions = as_list(sig_region_name), as_list(bkg_region_name)
 
     for key in ["sumw", "sumw2"]:
         # Only works, if all MC are in the signal region (will hopefully stay this way...)
-        coffea_file[key][cat_name] = copy.deepcopy(coffea_file[key][sig_region_name])
+        coffea_file[key][cat_name] = sum_nested([coffea_file[key][r] for r in sig_regions])
     # == adding cutflow ==
     presel_samples = [k for k in coffea_file["cutflow"]["presel"].keys() if not k.endswith("_background")]
     for key in presel_samples:
         coffea_file["cutflow"]["presel"][f"{key}_background"] = copy.deepcopy(coffea_file["cutflow"]["presel"][key])
-    # deepcopy, as otherwise the "_background" entries below would also be added to the signal region cutflow
-    coffea_file["cutflow"][cat_name] = copy.deepcopy(coffea_file["cutflow"][sig_region_name])
-    for key in coffea_file["cutflow"][bkg_region_name].keys():
+    # sum_nested copies, as otherwise the "_background" entries below would also be added to the signal region cutflow
+    coffea_file["cutflow"][cat_name] = sum_nested([coffea_file["cutflow"][r] for r in sig_regions])
+    bkg_cutflow = sum_nested([coffea_file["cutflow"][r] for r in bkg_regions])
+    for key in bkg_cutflow.keys():
         if "DATA" in key:
             coffea_file["cutflow"][cat_name][f"{key}_background"] = {}
-            for subkey, subvalue in coffea_file["cutflow"][bkg_region_name][key].items():
+            for subkey, subvalue in bkg_cutflow[key].items():
                 coffea_file["cutflow"][cat_name][f"{key}_background"][f"{subkey}_background"] = subvalue
     # == variables ==
     # One global factor (from the fit variable, flow included) for all eras and variables
     mc_bkg_datasets = [d for datasets in sig_bkg_dict["background"].values() for d in datasets if "DATA" not in d]
-    if args.separate_normalisation:
+    if args.no_qcd_norm:
+        # Scale 1.0 (not None): the reweighted data still needs the 'nominal' variation axis
+        norm_factor, norm_rel_unc = 1.0, None
+        logger.info(f"--no-qcd-norm: QCD template in {cat_name} is not normalised")
+    elif args.separate_normalisation:
         norm_factor, norm_rel_unc = compute_norm_factor(coffea_file["variables"][fit_variable], sig_region_name, bkg_region_name, mc_bkg_datasets)
     else:
         norm_factor, norm_rel_unc = compute_norm_factor(coffea_file["variables"][fit_variable], sig_control_region_name, bkg_control_region_name, mc_bkg_datasets)
@@ -708,7 +832,10 @@ def add_rate_params(card_path, rate_params, low=0, high=5):
     The bin and process names are read back from the card, so that the year suffix of the process names does
     not matter. Parameters with the same name in different cards are merged by combineCards.py.
 
-    :param rate_params: list of (parameter name, list of process names as in sig_bkg_dict)
+    :param rate_params: list of (parameter name, list of process names as in sig_bkg_dict) or
+                        (parameter name, list of process names, (formula, list of parameters)) for a formula
+                        rateParam, e.g. ("rate_x", ["QCD"], ("(0.3*@0+0.7*@1)", ["rate_a", "rate_b"])).
+                        The parameters of a formula must be defined by a plain rateParam in another card.
     """
     with open(card_path) as f:
         lines = f.read().splitlines()
@@ -717,15 +844,64 @@ def add_rate_params(card_path, rate_params, low=0, high=5):
     process_rows = [t[1:] for t in tokens if t and t[0] == "process"]
     card_processes = next(row for row in process_rows if not all(re.fullmatch(r"-?\d+", x) for x in row))
     new_lines = []
-    for param, processes in rate_params:
+    for param, processes, *formula in rate_params:
         matched = sorted({p for p in card_processes if any(p == q or p.startswith(f"{q}_") for q in processes)})
         if not matched:
             logger.warning(f"rateParam {param}: none of {processes} found in {card_path}")
         for process in matched:
-            new_lines.append(f"{param} rateParam {bin_name} {process} 1 [{low},{high}]")
+            if formula:
+                expression, params = formula[0]
+                # Unique name per process, as the formula is built once per name
+                name = param if len(matched) == 1 else f"{param}_{process}"
+                new_lines.append(f"{name} rateParam {bin_name} {process} {expression} {','.join(params)}")
+            else:
+                new_lines.append(f"{param} rateParam {bin_name} {process} 1 [{low},{high}]")
     with open(card_path, "a") as f:
         f.write("\n" + "\n".join(new_lines) + "\n")
     logger.info(f"Added rateParams to {card_path}:\n  " + "\n  ".join(new_lines))
+
+
+def ttbar_rate_param_name(category):
+    """Name of the ttbar rateParam of a category (grouping from --merge-ttbar)"""
+    if args.merge_ttbar == "all":
+        return "rate_ttbar"
+    if args.merge_ttbar == "cat12" and category in ("cat1", "cat2"):
+        return "rate_ttbar_cat12"
+    return f"rate_ttbar_{category}"
+
+
+def qcd_rate_param_name(category):
+    """Name of the QCD rateParam of a category (--single-qcd-rate: one for all)"""
+    return "rate_QCD" if args.single_qcd_rate else f"rate_QCD_{category}"
+
+
+def merged_rate_params(merged_name, processes, components, histograms, meta_dict):
+    """rateParams of a region summed over several categories (merged ttbar sideband).
+
+    :param processes: {process name: datasets} of one group of processes (ttbar or QCD)
+    :param components: list of (rateParam name of the category, region label holding the process in that category)
+
+    If all categories share the same rateParam it is used directly. Otherwise each process gets a formula
+    rateParam sum_c f_c * rate_c, with f_c the nominal yield fraction of the process from category c. As the
+    merged region has a single bin, this reproduces exactly the sum of the per-category scaled yields.
+    """
+    names = {name for name, _ in components}
+    if len(names) == 1:
+        return [(names.pop(), list(processes))]
+    rate_params = []
+    for process, datasets in processes.items():
+        yields = defaultdict(float)
+        for name, label in components:
+            for dataset in datasets:
+                yields[name] += summed_yield(histograms[meta_dict[dataset]["sample"]][dataset], label)[0]
+        total = sum(yields.values())
+        if total <= 0:
+            raise ValueError(f"Non-positive yield {total} of {process} in {merged_name}, cannot build its formula rateParam")
+        params = sorted(yields)
+        expression = "(" + "+".join(f"{yields[p] / total:.6g}*@{i}" for i, p in enumerate(params)) + ")"
+        logger.info(f"{merged_name}: {process} scaled by {expression} with {params}")
+        rate_params.append((f"{merged_name}_{process}", [process], (expression, params)))
+    return rate_params
 
 
 if __name__ == "__main__":
@@ -748,8 +924,9 @@ if __name__ == "__main__":
         sig_bkg_dict["background"][name] = [f"{d}_background" if "DATA" in d else d for d in datasets]
 
     missing_regions = sorted({
-        value[key] for value in region_definitions.values() for key in ("sig_region_name", "bkg_region_name")
-        if value[key] not in coffea_file["sumw"] and value[key] not in coffea_file["cutflow"]
+        region for value in region_definitions.values() for key in ("sig_region_name", "bkg_region_name")
+        for region in as_list(value[key])
+        if region not in coffea_file["sumw"] and region not in coffea_file["cutflow"]
     })
     if missing_regions:
         raise KeyError(f"Regions {missing_regions} not found in the coffea file"
@@ -950,8 +1127,9 @@ if __name__ == "__main__":
             data_driven_processes = [k for k, v in sig_bkg_dict["background"].items() if "DATA" in v[0]]
             analysis_tag = "boosted" if args.boosted else "resolved"
             qcd_has_rate_param = args.rate_params and not (kind == "TTsb" and args.qcd_ttsb == "lnN")
-            if not qcd_has_rate_param:
+            if not qcd_has_rate_param and norm_rel_unc is not None:
                 # Without a free rateParam the normalisation factor from C / A_postW and its stat. uncertainty are used
+                # (no factor, hence no uncertainty, with --no-qcd-norm)
                 norm_stat_name = f"CMS_bbbb_{analysis_tag}_QCD_norm_stat"
                 if args.separate_normalisation:
                     norm_stat_name += f"_{region_name}"
@@ -1002,15 +1180,21 @@ if __name__ == "__main__":
             card_paths[hist_cat].append((region_name, card_name))
 
             if args.rate_params:
-                merge_ttbar = True
-                if ("cat1" in category) or ("cat2" in category) and merge_ttbar:
-                    cat_ttbar = "cat12vbf"
+                if "components" in region_info[region_name]:
+                    # Merged ttbar sideband: ttbar from E_<cat>, QCD from F_<cat>_postW of every category
+                    components = region_info[region_name]["components"]
+                    rate_params = merged_rate_params(
+                        f"rate_ttbar_{category}", bg_mc,
+                        [(ttbar_rate_param_name(cat), sig) for cat, sig, _ in components], sob_hist, meta_dict)
+                    if qcd_has_rate_param:
+                        rate_params += merged_rate_params(
+                            f"rate_QCD_{category}", {p: sig_bkg_dict["background"][p] for p in data_driven_processes},
+                            [(qcd_rate_param_name(cat), bkg) for cat, _, bkg in components], sob_hist, meta_dict)
                 else:
-                    cat_ttbar = category
-                rate_params = [(f"rate_ttbar_{cat_ttbar}", list(bg_mc.keys()))]
-                if qcd_has_rate_param:
-                    rate_params.append((f"rate_QCD_{category}", data_driven_processes))
-                add_rate_params(f"{args.output}/{hist_cat}/{card_name}", rate_params)
+                    rate_params = [(ttbar_rate_param_name(category), list(bg_mc.keys()))]
+                    if qcd_has_rate_param:
+                        rate_params.append((qcd_rate_param_name(category), data_driven_processes))
+                add_rate_params(f"{args.output}/{hist_cat}/{card_name}", rate_params, *args.rate_param_range)
 
     # Command to combine the cards of all regions (signal region + sidebands) into one card per fit variable
     for hist_cat, cards in card_paths.items():
@@ -1020,3 +1204,18 @@ if __name__ == "__main__":
             f.write('cd "$(dirname "$0")"\n')
             f.write("combineCards.py " + " ".join(f"{region}={card}" for region, card in cards) + " > datacard_combined.txt\n")
         logger.info(f"Written {script}")
+
+    # With different fit variables per category (--no-dnn-cuts) the cards are spread over several directories:
+    # combine all of them into one card (e.g. the merged ttbar sideband refers to the rateParams of all categories)
+    all_regions = [region for cards in card_paths.values() for region, _ in cards]
+    if len(card_paths) > 1:
+        if len(all_regions) != len(set(all_regions)):
+            logger.warning("Same region in several fit variable directories: no combine_cards_all.sh written")
+        else:
+            script = f"{args.output}/combine_cards_all.sh"
+            with open(script, "w") as f:
+                f.write("#!/bin/bash\n# Combine the datacards of all regions of all fit variables into one card\n")
+                f.write('cd "$(dirname "$0")"\n')
+                f.write("combineCards.py " + " ".join(f"{region}={hist_cat}/{card}" for hist_cat, cards in card_paths.items()
+                                                      for region, card in cards) + " > datacard_combined.txt\n")
+            logger.info(f"Written {script}")
