@@ -345,8 +345,9 @@ pocket-coffea merge-outputs -o output_all.coffea output_*.coffea -f
 Build the datacards from the merged output with [`build_datacards.py`](../../scripts/build_datacards.py) in boosted
 mode (`-b`). The binning options depend on the fit variable and are worth tuning:
 
+With rate parameters, ttbar sideband merged, 0.3 relative error on histograms, number of bins maximal 20. The `-ndnn` is for a different style of signal regions, where the cuts are done only along `H2_txbb` and only the vbf region is defined differently. The signal regions are then `cat09vbf`, `cat95`, `cat80`, `cat65`.
 ```bash
-python /work/tharte/datasets/AnalysisConfigs_bossted_dev/scripts/build_datacards.py -b -i ./output_all.coffea -o datacards_03unc -mu 0.3 -my 1
+python /work/tharte/datasets/AnalysisConfigs_bossted_dev/scripts/build_datacards.py -b -i ./output_all.coffea -o datacards_20bins_03unc -mu 0.3 -my 1 -fs -rp -ndnn -mt all -mts -nb 20
 ```
 
 - `-mu`: merge adjacent bins until the relative statistical uncertainty of the total background in every bin is at
@@ -390,7 +391,7 @@ cd <output_dir>/datacards/<fit_variable>
 
 ### Merge the datacards
 ```bash
-combineCards.py catvbf=HH4b_merged_catvbf_run3.txt cat1=HH4b_merged_cat1_run3.txt cat2=HH4b_merged_cat2_run3.txt cat3=HH4b_merged_cat3_run3.txt > datacard_combined_HH4b_merged.txt
+combineCards.py qcd_cat09vbf=HH4b_qcdsb_cat09vbf_run3.txt qcd_cat95=HH4b_qcdsb_cat95_run3.txt qcd_cat80=HH4b_qcdsb_cat80_run3.txt qcd_cat65=HH4b_qcdsb_cat65_run3.txt ttsb=HH4b_ttsb_merged_run3.txt cat65=HH4b_merged_cat65_run3.txt cat80=HH4b_merged_cat80_run3.txt cat95=HH4b_merged_cat95_run3.txt cat09vbf=HH4b_merged_cat09vbf_run3.txt > datacard_combined_HH4b_merged.txt
 ```
 
 
@@ -436,3 +437,30 @@ combine -M AsymptoticLimits -d datacard_boosted.root -m 125 --run blind \
   --freezeParameters r_gghh,r_qqhh,kl,kt,CV,C2V,allConstrainedNuisances \
   --freezeNuisanceGroups autoMCStats -n .mu_statonly
 ```
+
+### Check rate parameters
+This can be edited if signal region is to be ignored. I am normally checking with signal region, but it might be a concern. No matter, we are doing a background-only fit here, so this should be okay:
+This is building on top of the merged datacards and the generated workspace (both of which determine, which regions are to be used):
+
+Background-only fit (setting all parameters to 0  gives same result)
+```bash
+combine -M FitDiagnostics -d datacard_HH4b_merged.root -m 125 \
+  --redefineSignalPOIs r \
+  --setParameters r_gghh=1,r_qqhh=1,kl=1,kt=1,CV=1,C2V=1 \
+  --freezeParameters r_gghh,r_qqhh,kl,kt,CV,C2V \
+  --skipSBFit --cminDefaultMinimizerStrategy 0 \
+  -n .SBonly
+```
+Get Postfit shapes:
+```
+PostFitShapesFromWorkspace -w datacard_HH4b_merged.root \
+  -d datacard_combined_HH4b_merged.txt \
+  --output postfit_shapes.root -m 125 \
+  -f fitDiagnostics.SBonly.root:fit_b --postfit --sampling \
+  --freeze r=0,r_gghh=1,r_qqhh=1,kl=1,kt=1,CV=1,C2V=1
+```
+For the last part, we need only root, so no `cmsenv` (also choos path as needed):
+```
+python3 /work/tharte/datasets/AnalysisConfigs_bossted_dev/scripts/plot_sideband_postfit.py postfit_shapes.root -o plots_cat65_inclusive       --inclusive cat95 cat80 cat65 cat09vbf --fitdiag fitDiagnostics.SBonly.root
+```
+
