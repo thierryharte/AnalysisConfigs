@@ -76,9 +76,7 @@ parser.add_argument(
     "-nb",
     "--nbins",
     type=int,
-    help="rebins fit histogram to this number of bins (must divide the original number of bins). Default: keep original binning. "
-         "Together with the minimum-statistics rebinning, the min-stat bins are computed on the original binning first and "
-         "then merged down to at most this number of bins.",
+    help="rebins fit histogram to this number of bins (must divide the original number of bins). Default: keep original binning",
     default=None,
 )
 parser.add_argument(
@@ -86,7 +84,7 @@ parser.add_argument(
     "--max-bkg-unc",
     type=float,
     help="Minimum-statistics rebinning: merge adjacent bins (per category, left to right) until the relative statistical "
-         "uncertainty of the total background in every bin is at most this value (e.g. 0.3). Applied before --nbins.",
+         "uncertainty of the total background in every bin is at most this value (e.g. 0.3). Applied after --nbins.",
     default=None,
 )
 parser.add_argument(
@@ -534,7 +532,6 @@ def compute_min_stat_edges(histograms, category, bkg_datasets, meta_dict, max_re
     Adjacent bins of the variable axis (last axis) are merged from left to right until the summed nominal
     background has a yield > 0, >= `min_yield` and a relative stat. uncertainty <= `max_rel_unc`.
     A remaining tail not fulfilling the requirement is merged into the last bin.
-    If more than `args.nbins` bins remain, adjacent bins are merged further down to exactly `args.nbins` bins.
 
     :param histograms: histograms of a single variable, layout {sample: {dataset: hist}}
     :param bkg_datasets: background datasets (as in the histograms) entering the total background
@@ -579,22 +576,6 @@ def compute_min_stat_edges(histograms, category, bkg_datasets, meta_dict, max_re
         else:
             new_edges.append(edges[-1])
     new_edges = np.array(new_edges)
-
-    # Enforce at most args.nbins bins by merging adjacent min-stat bins. Merging bins that each fulfill the
-    # requirement keeps it fulfilled (yields add, the rel. unc. of the sum is <= the largest one).
-    # The kept edges are the min-stat edges closest to an equidistant binning of the axis range.
-    n_minstat = len(new_edges) - 1
-    if args.nbins is not None and n_minstat > args.nbins:
-        interior = new_edges[1:-1]
-        chosen, prev = [], -1
-        for k in range(1, args.nbins):
-            target = edges[0] + k * (edges[-1] - edges[0]) / args.nbins
-            # Leave enough interior edges for the remaining targets
-            candidates = np.arange(prev + 1, len(interior) - (args.nbins - 1 - k))
-            prev = candidates[np.argmin(np.abs(interior[candidates] - target))]
-            chosen.append(interior[prev])
-        new_edges = np.array([edges[0], *chosen, edges[-1]])
-        logger.info(f"Enforcing {args.nbins} bins for {category}: merged {n_minstat} min-stat bins")
 
     # Report the resulting background statistics per bin
     idx = np.searchsorted(edges, new_edges[:-1] + 0.5 * np.min(np.diff(edges))) - 1
@@ -976,9 +957,7 @@ if __name__ == "__main__":
                         sample: {dataset: h[{h.axes[-1].name: hist.rebin(h.axes[-1].size)}] for dataset, h in datasets.items()}
                         for sample, datasets in sob_hist.items()
                     }
-                elif args.nbins is None or args.max_bkg_unc is not None or args.min_bkg_yield is not None:
-                    # With min-stat rebinning, --nbins is enforced afterwards in compute_min_stat_edges,
-                    # so the original (fine) binning is kept here
+                elif args.nbins is None:
                     histograms_dict[key] = sob_hist
                 else:
                     # Rebin the variable axis (last axis) of every histogram into args.nbins bins.
@@ -1069,7 +1048,7 @@ if __name__ == "__main__":
                 os.makedirs(f"{args.output}/{hist_cat}", exist_ok=True)
                 with open(f"{args.output}/{hist_cat}/bin_edges_{region_name}.json", "w") as f:
                     json.dump({"edges": bins_edges.tolist(), "max_bkg_unc": args.max_bkg_unc,
-                               "min_bkg_yield": args.min_bkg_yield, "nbins": args.nbins}, f, indent=2)
+                               "min_bkg_yield": args.min_bkg_yield}, f, indent=2)
                 sob_hist = rebin_hist(bins_edges, sob_hist)
             sob_hist, theory_shapes = add_theory_acceptance_variations(sob_hist, signal_processes_by_production, meta_dict)
 
