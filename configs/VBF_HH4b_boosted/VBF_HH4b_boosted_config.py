@@ -37,6 +37,10 @@ from configs.VBF_HH4b_boosted.workflow import VBFHH4bProcessor
 from configs.HH4b_common.params.CustomWeights import SF_btag_fixed_multiple_wp, SF_TXbb_fixed_multiple_wp
 
 BASELINE = False
+# If True, use as preselection the full cumulative cutflow of VBF_HH4b_boosted_cutflow.py
+# (approach 1: MET filters -> jet veto map -> 0lep -> H1/H2 pT>250 -> A1 HLT -> H1 msd>50
+# -> H1 pT>300 -> TXbb -> mass) instead of the default boosted preselection.
+CUTFLOW_PRESELECTION = False
 
 localdir = os.path.dirname(os.path.abspath(__file__))
 
@@ -50,7 +54,9 @@ defaults.register_configuration_dir("config_dir", localdir)
 year = ["2024"]
 parameters = defaults.merge_parameters_from_files(
     default_parameters,
-    f"{localdir}/../HH4b_common/params/object_preselection_{config_options_dict['approach']}_approach.yaml",
+    # with CUTFLOW_PRESELECTION, use the object definitions of VBF_HH4b_boosted_cutflow.py (H1/H2 choice, leptons, ...)
+    f"{localdir}/../HH4b_common/params/object_preselection_"
+    f"{'boosted_cutflow' if CUTFLOW_PRESELECTION else config_options_dict['approach']}_approach.yaml",
     f"{localdir}/../HH4b_common/params/triggers_boosted.yaml",
     f"{localdir}/../HH4b_common/params/variations.yaml",
     f"{localdir}/../HH4b_common/params/bbtag_AK8_sf_globalParT3.yaml",
@@ -100,6 +106,21 @@ for variable_name, hist_conf in variables_dict.items():
 
 # Define the preselection to apply
 preselection = define_preselection(config_options_dict)
+if CUTFLOW_PRESELECTION:
+    # same order as cutflow_steps in VBF_HH4b_boosted_cutflow.py (keep in sync)
+    preselection_list = [
+        eventFlags,
+        cuts.hh4b_JetVetoMap,
+        cuts.hh4b_boosted_lepton_veto,
+        cuts.hh4b_boosted_cutflow_h1h2_pt250,
+        cuts.hh4b_boosted_cutflow_hlt,
+        cuts.hh4b_boosted_cutflow_h1_msd,
+        cuts.hh4b_boosted_cutflow_h1_pt300,
+        cuts.hh4b_boosted_cutflow_txbb,
+        cuts.hh4b_boosted_cutflow_mass,
+    ]
+else:
+    preselection_list = [eventFlags, cuts.hh4b_JetVetoMap, cuts.hh4b_boosted_2fatjets, cuts.hh4b_boosted_lepton_veto]
 
 
 # Define the samples to process
@@ -378,7 +399,7 @@ cfg = Configurator(
     workflow=VBFHH4bProcessor,
     workflow_options=config_options_dict,
     skim=cuts.skimming_cut_list(config_options_dict),
-    preselections=[eventFlags, cuts.hh4b_JetVetoMap, cuts.hh4b_boosted_2fatjets, cuts.hh4b_boosted_lepton_veto],  # preselection,
+    preselections=preselection_list,  # preselection,
     categories=categories_dict,
     weights_classes=common_weights
     + [bkg_morphing_dnn_weight, SF_TXbb_fixed_multiple_wp],
