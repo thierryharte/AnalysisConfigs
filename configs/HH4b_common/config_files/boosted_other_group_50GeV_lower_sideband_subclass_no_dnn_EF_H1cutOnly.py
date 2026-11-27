@@ -42,7 +42,6 @@ config_options_dict |= {
     "boosted_no_ggf_cat_cut": True,
     "boosted_EF_bothHiggs_cut": False,
     "region_setting": "50GeV",  # This defines the size of the signal and control regions in the boosted topology
-    "lead_sublead": "lead",
     # "optimised_signal_cuts": {"txbb_c1":0.94, "bdt_ggf_c1":0.97097, "txbb_vbf":0.865, "bdt_vbf":0.98257, "txbb_c2a":0.73, "bdt_ggf_c2b":0.85303, "bdt_ggf_bkg":0.045442},
     "optimised_signal_cuts": {"txbb_c1": 0.95, "bdt_ggf_c1": -1, "txbb_vbf": 0.8, "bdt_vbf": -1, "txbb_c2a": 0.8, "bdt_ggf_c2b": -1, "bdt_ggf_bkg": -1},
     # "bdt_model": "/work/tharte/datasets/bdts/boosted/bdt_trainings_run3/ABCD_26Oct01_v15_2225_kf20median_abcd_smvbf_bal_xbb/trained_bdt.model",

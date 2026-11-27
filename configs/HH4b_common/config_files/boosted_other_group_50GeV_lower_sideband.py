@@ -39,7 +39,6 @@ config_options_dict |= {
     "TXbb_order": True,
     "boosted_full_sideband": False,
     "region_setting": "50GeV",  # This defines the size of the signal and control regions in the boosted topology
-    "lead_sublead": "lead",
     "bdt_model": "/work/tharte/datasets/bdts/boosted/bdt_trainings_run3/25Feb5_v13_glopartv2_rawmass/trained_bdt.model",
     "save_chunk": "root://t3dcachedb03.psi.ch:1094//pnfs/psi.ch/cms/trivcat/store/user/tharte/HH4b/spanet_1_16_9_boosted_other_group_50GeV_lower_sideband_leading_higgs_region_btagWPs",
 } | onnx_model_dict

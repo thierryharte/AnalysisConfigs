@@ -31,6 +31,7 @@ from configs.HH4b_common.config_files.configurator_tools import (
 )
 from configs.HH4b_common.custom_weights import (
     bkg_morphing_dnn_weight,
+    bkg_morphing_dnn_weight_template,
 )
 from configs.HH4b_common.params.CustomWeights import SF_TXbb_fixed_multiple_wp
 from configs.VBF_HH4b_boosted.workflow import VBFHH4bProcessor
@@ -180,7 +181,8 @@ sample_list = (
 
 # Define the categories to save
 categories_dict = define_categories(
-    bkg_morphing_dnn=config_options_dict["bkg_morphing_dnn"],
+    # the *_postW categories need a morphing weight: the training one (bkg_morphing_dnn) or the template one (bkg_morphing_dnn_template)
+    bkg_morphing_dnn=bool(config_options_dict["bkg_morphing_dnn"] or config_options_dict["bkg_morphing_dnn_template"]),
     blind=config_options_dict["blind"],
     spanet=config_options_dict["spanet"],
     run2=config_options_dict["run2"],
@@ -197,10 +199,14 @@ categories_dict = define_categories(
     ggf_vbf_threshold=config_options_dict["ggf_vbf_threshold"],
     full_sideband=config_options_dict["boosted_full_sideband"],
     region_setting=config_options_dict["region_setting"],
-    lead_sublead=config_options_dict["lead_sublead"],
     optimised_cuts=config_options_dict["optimised_signal_cuts"],
     bdt_model=config_options_dict["bdt_model"],
     morphing_direction=config_options_dict["bkg_morphing_direction"],
+    txbb_wp_categories=config_options_dict["boosted_txbb_wp_categories"],
+    txbb_cdf_wps=bool(config_options_dict["txbb_cdf_wp_cuts"]),
+    cut_sub_above_lead=config_options_dict["cut_sub_above_lead"],
+    txbb_cdf_max_wp=config_options_dict["txbb_cdf_max_wp"],
+    fit_sidebands=config_options_dict["boosted_fit_sidebands"],
 )
 
 if BASELINE:
@@ -257,6 +263,8 @@ else:
         )
         column_list += get_columns_list({})
     if config_options_dict["boosted"]:
+        # nominal scores and, with the fit sidebands, the scores evaluated with shifted Higgs masses
+        SCORE_SUFFIXES = [""] + (["_qcdsb", "_ttsb"] if config_options_dict["boosted_fit_sidebands"] else [])
         # column_list += get_columns_list(DEFAULT_FATJET_COLUMNS, not config_options_dict["save_chunk"])
         column_list += get_columns_list(
             {
@@ -276,15 +284,46 @@ else:
             },
             not config_options_dict["save_chunk"],
         )
+        # rescaled TXbb working-point index (CDF or linear rescaling, merged with txbb_cdf_max_wp), the one used by the cuts and the DNNs
+        column_list += get_columns_list(
+            {"HiggsLeading": ["btagBBTXbb_rescaled_wp"], "HiggsSubLeading": ["btagBBTXbb_rescaled_wp"]},
+            not config_options_dict["save_chunk"],
+        )
+        if config_options_dict["txbb_cdf_wp_cuts"]:
+            # CDF-rescaled (quantile-mapped) TXbb working points, unmerged, subleading Higgs only
+            column_list += get_columns_list(
+                {"HiggsSubLeading": ["btagBBTXbb_CDF_rescaled_WPs"]},
+                not config_options_dict["save_chunk"],
+            )
+        if config_options_dict["txbb_cdf_wp_cuts"] or config_options_dict["cut_sub_above_lead"] or config_options_dict["txbb_cdf_max_wp"]:
+            # nominal working-point index of the leading Higgs (0..5, never merged, used by `cut_sub_above_lead` and as DNN input);
+            column_list += get_columns_list(
+                {"HiggsLeading": ["btagBBTXbb_5wp"]},
+                not config_options_dict["save_chunk"],
+            )
+        if config_options_dict["txbb_cdf_wp_cuts_leading"]:
+            # CDF-rescaled TXbb working points of the leading Higgs (applied by region)
+            column_list += get_columns_list(
+                {"HiggsLeading": ["btagBBTXbb_CDF_rescaled_WPs"]},
+                not config_options_dict["save_chunk"],
+            )
         if config_options_dict["bdt_model"]:
             column_list += get_columns_list(
-                {"events": ["boosted_bdt_score", "boosted_bdt_vbf_score"]},
+                {"events": [
+                    f"{score}{suffix}"
+                    for score in ("boosted_bdt_score", "boosted_bdt_vbf_score")
+                    for suffix in SCORE_SUFFIXES
+                ]},
                 not config_options_dict["save_chunk"],
             )
         if config_options_dict["sig_bkg_dnn"]:
             column_list += get_columns_list(
                     {
-                        "events": ["sig_bkg_dnn_score_VBF", "sig_bkg_dnn_score_ggF", "sig_bkg_dnn_score_TTbar", "sig_bkg_dnn_score_QCD", "sig_bkg_dnn_score_VBFvsBKG", "sig_bkg_dnn_score_ggFvsBKG", ]
+                        "events": [
+                            f"{score}{suffix}"
+                            for score in ("sig_bkg_dnn_score_VBF", "sig_bkg_dnn_score_ggF", "sig_bkg_dnn_score_TTbar", "sig_bkg_dnn_score_QCD", "sig_bkg_dnn_score_VBFvsBKG", "sig_bkg_dnn_score_ggFvsBKG")
+                            for suffix in SCORE_SUFFIXES
+                        ]
                 }
             )
         # column_list += get_columns_list(
@@ -321,6 +360,14 @@ for sample in sample_list:
                 and "postW" in category
                 else []
             )
+            + (
+                # template weight next to the training weight (the `weight` column), data only
+                get_columns_list({"events": ["bkg_morphing_dnn_weight_template"]})
+                if "DATA" in sample
+                and config_options_dict["bkg_morphing_weight_mode"] == "both"
+                and "postW" in category
+                else []
+            )
         )
 
 # Define the weights to apply
@@ -330,8 +377,12 @@ for sample in sample_list:
         bysample_bycategory_weight_dict[sample] = {"inclusive": [], "bycategory": {}}
         for category in categories_dict.keys():
             if "postW" in category:
+                # "template": the category weight (histograms and `weight` column) is the template weight and the
+                # training weight is not used; "training" and "both": the training weight
                 bysample_bycategory_weight_dict[sample]["bycategory"][category] = [
-                    "bkg_morphing_dnn_weight"
+                    "bkg_morphing_dnn_weight_template"
+                    if config_options_dict["bkg_morphing_weight_mode"] == "template"
+                    else "bkg_morphing_dnn_weight"
                 ]
 
 cfg = Configurator(
@@ -365,10 +416,16 @@ cfg = Configurator(
     workflow=VBFHH4bProcessor,
     workflow_options=config_options_dict,
     skim=cuts.skimming_cut_list(config_options_dict),
-    preselections=[eventFlags, cuts.hh4b_JetVetoMap, cuts.hh4b_boosted_2fatjets, cuts.hh4b_boosted_lepton_veto],  # preselection,
+    # The boosted templates do not use `define_preselection`: the leading-jet TXbb floor is added here (strict >, all events, also region D and MC)
+    preselections=[eventFlags, cuts.hh4b_JetVetoMap, cuts.hh4b_boosted_2fatjets, cuts.hh4b_boosted_lepton_veto]
+    + (
+        [cuts.hh4b_boosted_lead_txbb_min(config_options_dict["boosted_lead_txbb_min"])]
+        if config_options_dict["boosted_lead_txbb_min"]
+        else []
+    ),
     categories=categories_dict,
     weights_classes=common_weights
-    + [bkg_morphing_dnn_weight, SF_TXbb_fixed_multiple_wp],
+    + [bkg_morphing_dnn_weight, bkg_morphing_dnn_weight_template, SF_TXbb_fixed_multiple_wp],
     weights={
         "common": {
             "inclusive": [

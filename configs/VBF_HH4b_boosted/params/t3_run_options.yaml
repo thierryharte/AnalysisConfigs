@@ -4,6 +4,6 @@ mem-per-worker: "6GB"
 disk-per-worker: "1GB"
 queue: "standard"
 walltime: "12:00:00"
-chunksize: 25000
-retries: 5
+chunksize: 200000
+retries: 1
   #tree-reduction: 5

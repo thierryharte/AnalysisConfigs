@@ -121,6 +121,43 @@ variables_dict_fatjets = {
             )
         ],
     ),
+    "SubLeadingHiggsTXbbRescaledWP": HistConf(
+        [
+            Axis(
+                coll=f"HiggsSubLeading",
+                field="btagBBTXbb_rescaled_wp",
+                bins=6,
+                start=-0.5,
+                stop=5.5,
+                label=r"$TXbb_{H_2}$ rescaled WP",
+            )
+        ],
+    ),
+    # nominal working-point index of the leading Higgs (0 = below 0.65, ... 5 = above 0.99): all the bins, never merged
+    "LeadingHiggsTXbbWPs": HistConf(
+        [
+            Axis(
+                coll=f"HiggsLeading",
+                field="btagBBTXbb_5wp",
+                bins=6,
+                start=-0.5,
+                stop=5.5,
+                label=r"$TXbb_{H_1}$ nominal WP",
+            )
+        ],
+    ),
+    "LeadingHiggsTXbbRescaledWP": HistConf(
+        [
+            Axis(
+                coll=f"HiggsLeading",
+                field="btagBBTXbb_rescaled_wp",
+                bins=6,
+                start=-0.5,
+                stop=5.5,
+                label=r"$TXbb_{H_1}$ rescaled WP",
+            )
+        ],
+    ),
 }
 
 

@@ -67,6 +67,25 @@ parser.add_argument(
     default="",
 )
 parser.add_argument(
+    "-cm",
+    "--compare-morphing-models",
+    type=str,
+    nargs=2,
+    metavar=("AVERAGE_ONNX", "MEDIAN_ONNX"),
+    default=None,
+    help=(
+        "Boosted only: compare two background-morphing ONNX models, the mean "
+        "over the k-folds of the weight and the median over the k-folds of the "
+        "weight (average_morphing_model_kfold.onnx and "
+        "median_morphing_model_kfold.onnx). Both are evaluated again on the "
+        "saved morphing inputs of the postW regions (the inputs are given with "
+        "--input-variables, a name in configs/HH4b_common/dnn_input_variables.py, e.g. bkg_morphing_boosted_dnn_input_variables_other_group_txbb_wp). "
+        "The ttbar MC of the target region is added to both reweighted curves. "
+        "Only the comparison plots are made. Unless -o is given, they are saved "
+        "in <directory of the models>/plots_avg_vs_med_<normalisation>."
+    ),
+)
+parser.add_argument(
     "-r",
     "--region-suffix",
     type=str,
@@ -137,6 +156,24 @@ parser.add_argument(
     default=False,
 )
 parser.add_argument(
+    "--skip-control-region",
+    action="store_true",
+    help=(
+        "Boosted only: do not make the CR and CR_TT plots (only the SR and SR_TT plots are made). "
+        "Use it to add the signal-region plots to an output folder that already has the CR ones"
+    ),
+    default=False,
+)
+parser.add_argument(
+    "--skip-signal-region",
+    action="store_true",
+    help=(
+        "Boosted only: do not make the SR and SR_TT plots (data of the signal region D and the corresponding "
+        "reweighted regions): only the CR and CR_TT plots are made and the signal-region data are not loaded"
+    ),
+    default=False,
+)
+parser.add_argument(
     "--mixed",
     action="store_true",
     help="mixed datasets",
@@ -155,6 +192,16 @@ parser.add_argument(
     action="store_true",
     help="Removes events with large weights from the plots (w>100)",
     default=True,
+)
+parser.add_argument(
+    "--morph-weight",
+    type=str,
+    choices=["auto", "training", "template"],
+    default="auto",
+    help="Background-morphing weight of the *_postW categories of the data: 'auto' = the weight of the run (`weight` column, "
+    "see bkg_morphing_weight_mode in the config.json of the input), 'template' = the template weight (numerator not clipped, "
+    "can be negative; for a run with bkg_morphing_weight_mode both it is read from the column events_bkg_morphing_dnn_weight_template), "
+    "'training' = the training weight (clipped, >= 0). Boosted runs only",
 )
 
 args = parser.parse_args()

@@ -502,7 +502,7 @@ bkg_morphing_boosted_dnn_input_variables_txbbwps_noH1mass = OrderedDict(
         "higgs2_reco_eta": ["HiggsSubLeading", "eta"],
         "higgs2_reco_phi": ["HiggsSubLeading", "phi"],
         "higgs2_reco_mass": ["HiggsSubLeading", "mass"],
-        "higgs2_btag_morph": ["HiggsSubLeading", "btagBBTXbb_morph_5wp"],
+        "higgs2_btag_morph": ["HiggsSubLeading", "btagBBTXbb_rescaled_wp"],
         "higgs2_centrality": ["HiggsSubLeading", "centrality"],
         # "higgs1_divHHmass": ["HiggsLeading", "divHHmass"],
         "higgs1byhiggs2pt": ["events", "HiggsLeadingByHiggsSubLeadingPt"],
@@ -549,7 +549,7 @@ bkg_morphing_boosted_dnn_input_variables_other_group_txbb_wp_nomet_h1txbb_nomorp
         "higgs2_reco_eta": ["HiggsSubLeading", "eta"],
         "higgs2_reco_phi": ["HiggsSubLeading", "phi"],
         "higgs2_reco_mass": ["HiggsSubLeading", "mass"],
-        "higgs2_btag_morph": ["HiggsSubLeading", "btagBBTXbb_morph_5wp"],
+        "higgs2_btag_morph": ["HiggsSubLeading", "btagBBTXbb_rescaled_wp"],
         "higgs2_centrality": ["HiggsSubLeading", "centrality"],
         "higgs1_divHHmass": ["HiggsLeading", "divHHmass"],
         "higgs1byhiggs2pt": ["events", "HiggsLeadingByHiggsSubLeadingPt"],
@@ -590,13 +590,13 @@ bkg_morphing_boosted_dnn_input_variables_other_group_txbb_wp = OrderedDict(
         "higgs1_reco_eta": ["HiggsLeading", "eta"],
         "higgs1_reco_phi": ["HiggsLeading", "phi"],
         # "higgs1_reco_mass": ["HiggsLeading", "mass"],
-        "higgs1_btag_dig": ["HiggsLeading", "btagBBTXbb_morph_5wp"],
+        "higgs1_btag_dig": ["HiggsLeading", "btagBBTXbb_rescaled_wp"],
         "higgs1_centrality": ["HiggsLeading", "centrality"],
         "higgs2_reco_pt": ["HiggsSubLeading", "pt"],
         "higgs2_reco_eta": ["HiggsSubLeading", "eta"],
         "higgs2_reco_phi": ["HiggsSubLeading", "phi"],
         "higgs2_reco_mass": ["HiggsSubLeading", "mass"],
-        "higgs2_btag_morph": ["HiggsSubLeading", "btagBBTXbb_morph_5wp"],
+        "higgs2_btag_morph": ["HiggsSubLeading", "btagBBTXbb_rescaled_wp"],
         "higgs2_centrality": ["HiggsSubLeading", "centrality"],
         "higgs1_divHHmass": ["HiggsLeading", "divHHmass"],
         "higgs1byhiggs2pt": ["events", "HiggsLeadingByHiggsSubLeadingPt"],
@@ -610,6 +610,100 @@ bkg_morphing_boosted_dnn_input_variables_other_group_txbb_wp = OrderedDict(
         "met_et": ["PuppiMET", "sumEt"],
     }
 )
+
+# Same as `..._other_group_txbb_wp`, but: the TXbb working points of the subleading Higgs are the rescaled ones (`btagBBTXbb_rescaled_wp`,
+# CDF-rescaled with the option `txbb_cdf_wp_cuts`: quantile-mapped in A/B, nominal in C/D); and the leading Higgs uses the nominal TXbb
+# (`btagBBTXbb`, neither digitised nor morphed). Needs a morphing DNN trained with these variables.
+bkg_morphing_boosted_dnn_input_variables_other_group_txbb_cdf_wp = OrderedDict(
+    {
+        "n_vbf_cand_jets": ["events", "nJetGoodVBFGood"],
+        "vbf_cand_jets_pt_jet0": ["JetGoodVBFGood:0", "pt"],
+        "vbf_cand_jets_eta_jet0": ["JetGoodVBFGood:0", "eta"],
+        "vbf_cand_jets_phi_jet0": ["JetGoodVBFGood:0", "phi"],
+        "vbf_cand_jets_mass_jet0": ["JetGoodVBFGood:0", "mass"],
+        "vbf_cand_jets_pt_jet1": ["JetGoodVBFGood:1", "pt"],
+        "vbf_cand_jets_eta_jet1": ["JetGoodVBFGood:1", "eta"],
+        "vbf_cand_jets_phi_jet1": ["JetGoodVBFGood:1", "phi"],
+        "vbf_cand_jets_mass_jet1": ["JetGoodVBFGood:1", "mass"],
+        "HT": ["events", "HT"],
+        "hh_vec_pt": ["HH", "pt"],
+        "hh_vec_eta": ["HH", "eta"],
+        "hh_vec_mass": ["HH", "mass"],
+        "hh_vec_phi": ["HH", "phi"],
+        "hh_vec_DeltaR": ["HH", "dR"],
+        "hh_vec_DeltaPhi": ["HH", "dPhi"],
+        "hh_vec_DeltaEta": ["HH", "dEta"],
+        "hh_CosThetaStar_CS": ["HH", "Costhetastar_CS"],
+        "higgs1_tau2overtau3": ["HiggsLeading", "Tau3OverTau2"],
+        "higgs2_tau2overtau3": ["HiggsSubLeading", "Tau3OverTau2"],
+        "higgs1_reco_pt": ["HiggsLeading", "pt"],
+        "higgs1_reco_eta": ["HiggsLeading", "eta"],
+        "higgs1_reco_phi": ["HiggsLeading", "phi"],
+        # "higgs1_reco_mass": ["HiggsLeading", "mass"],
+        "higgs1_btag": ["HiggsLeading", "btagBBTXbb"],  # nominal TXbb of the leading Higgs: not digitised, not morphed
+        "higgs1_centrality": ["HiggsLeading", "centrality"],
+        "higgs2_reco_pt": ["HiggsSubLeading", "pt"],
+        "higgs2_reco_eta": ["HiggsSubLeading", "eta"],
+        "higgs2_reco_phi": ["HiggsSubLeading", "phi"],
+        "higgs2_reco_mass": ["HiggsSubLeading", "mass"],
+        "higgs2_btag_cdf_wp": ["HiggsSubLeading", "btagBBTXbb_rescaled_wp"],
+        "higgs2_centrality": ["HiggsSubLeading", "centrality"],
+        "higgs1_divHHmass": ["HiggsLeading", "divHHmass"],
+        "higgs1byhiggs2pt": ["events", "HiggsLeadingByHiggsSubLeadingPt"],
+        "mjj": ["events", "mjjJetGoodVBFGood"],
+        "deta": ["events", "detaJetGoodVBFGood"],
+        "higgs1_dRclosestVBF": ["HiggsLeading", "dRclosestVBF"],
+        "higgs2_dRclosestVBF": ["HiggsSubLeading", "dRclosestVBF"],
+        "higgs1_massclosestVBF": ["HiggsLeading", "massclosestVBF"],
+        "higgs2_massclosestVBF": ["HiggsSubLeading", "massclosestVBF"],
+        "puppimet_pt": ["PuppiMET", "pt"],
+        "met_et": ["PuppiMET", "sumEt"],
+    }
+)
+
+# Same as `..._txbb_cdf_wp`, but the leading Higgs TXbb is also the quantile-mapped working-point index
+# (`HiggsLeading btagBBTXbb_rescaled_wp` with the option `txbb_cdf_wp_cuts_leading`, applied by region) instead of the continuous
+# nominal TXbb, which separates A from C almost perfectly (C has no leading TXbb below 0.65). Same position, 41 variables.
+# Needs a morphing DNN trained with these variables.
+bkg_morphing_boosted_dnn_input_variables_other_group_txbb_cdf_wp_both = OrderedDict(
+    (
+        ("higgs1_btag_cdf_wp", ["HiggsLeading", "btagBBTXbb_rescaled_wp"]) if name == "higgs1_btag" else (name, variable)
+        for name, variable in bkg_morphing_boosted_dnn_input_variables_other_group_txbb_cdf_wp.items()
+    )
+)
+
+# Same as `..._txbb_cdf_wp_both` without the MET inputs (`puppimet_pt`, `met_et`), as the `..._nomet` dicts: 39 variables, the TXbb inputs of
+# both Higgs candidates are the quantile-mapped working-point indices (`higgs1_btag_cdf_wp`, `higgs2_btag_cdf_wp`). Needs a morphing DNN
+# trained with these variables (ML_pytorch: `bkg_morphing_dnn_boosted_bdt_inputs_50GeV_wps_nomet_cdf_cond`).
+bkg_morphing_boosted_dnn_input_variables_other_group_txbb_cdf_wp_both_nomet = OrderedDict(
+    (name, variable)
+    for name, variable in bkg_morphing_boosted_dnn_input_variables_other_group_txbb_cdf_wp_both.items()
+    if name not in ("puppimet_pt", "met_et")
+)
+
+# Same as `..._txbb_cdf_wp` without the MET inputs (`puppimet_pt`, `met_et`): 39 variables, and the TXbb inputs are working-point
+# indices only, for both Higgs candidates: the leading one is the NOMINAL working-point index `HiggsLeading btagBBTXbb_5wp` (untouched,
+# not rescaled, not merged; 1..5 after `cut_sub_above_lead`, instead of the continuous `higgs1_btag`, same position) and the subleading one
+# the quantile-mapped index `higgs2_btag_cdf_wp` (merged with `txbb_cdf_max_wp`). Used with `cut_sub_above_lead`, which removes the A/B
+# events whose leading index is below the subleading one. Needs a morphing DNN trained with these variables.
+bkg_morphing_boosted_dnn_input_variables_other_group_txbb_cdf_wp_nomet = OrderedDict(
+    ("higgs1_btag_wp", ["HiggsLeading", "btagBBTXbb_5wp"]) if name == "higgs1_btag" else (name, variable)
+    for name, variable in bkg_morphing_boosted_dnn_input_variables_other_group_txbb_cdf_wp.items()
+    if name not in ("puppimet_pt", "met_et")
+)
+
+# Input variables of the boosted signal-vs-background XGBoost classifier of the "nomet + merged3 + lead >= sub cut" chain, without the subleading Higgs mass:
+# the 39 variables of `..._txbb_cdf_wp_nomet` minus `higgs2_reco_mass` (38). Equal (keys, order, values) to `dnn_input_variables` of
+# ML_pytorch `ml_pytorch/defaults/sig_bkg_dnn_boosted_bdt_inputs_50GeV_wps_nomet_cdf_merged3_leadge_nosublmass.py` (checked by loading both).
+sig_bkg_boosted_dnn_input_variables_other_group_txbb_cdf_wp_nomet_nosublmass = OrderedDict(
+    (name, variable)
+    for name, variable in bkg_morphing_boosted_dnn_input_variables_other_group_txbb_cdf_wp_nomet.items()
+    if name != "higgs2_reco_mass"
+)
+
+# Linear-rescaling version of `..._txbb_cdf_wp_nomet` (run without `txbb_cdf_wp_cuts`). Since all the dicts read the rescaled index
+# `btagBBTXbb_rescaled_wp`, which is the linear one in that case, it is the same dict: kept as an alias for the existing configs.
+bkg_morphing_boosted_dnn_input_variables_other_group_txbb_linear_wp_nomet = bkg_morphing_boosted_dnn_input_variables_other_group_txbb_cdf_wp_nomet
 
 sig_bkg_boosted_dnn_input_variables_other_group_txbb_wp_noh2txbb = OrderedDict(
     {
@@ -637,7 +731,7 @@ sig_bkg_boosted_dnn_input_variables_other_group_txbb_wp_noh2txbb = OrderedDict(
         "higgs1_reco_eta": ["HiggsLeading", "eta"],
         "higgs1_reco_phi": ["HiggsLeading", "phi"],
         # "higgs1_reco_mass": ["HiggsLeading", "mass"],
-        "higgs1_btag_dig": ["HiggsLeading", "btagBBTXbb_morph_5wp"],
+        "higgs1_btag_dig": ["HiggsLeading", "btagBBTXbb_rescaled_wp"],
         # "higgs1_btag_morph": ["HiggsLeading", "btagBBTXbb_morph"],
         "higgs1_centrality": ["HiggsLeading", "centrality"],
         "higgs2_reco_pt": ["HiggsSubLeading", "pt"],
@@ -645,7 +739,7 @@ sig_bkg_boosted_dnn_input_variables_other_group_txbb_wp_noh2txbb = OrderedDict(
         "higgs2_reco_phi": ["HiggsSubLeading", "phi"],
         "higgs2_reco_mass": ["HiggsSubLeading", "mass"],
         # "higgs2_btag_dig": ["HiggsSubLeading", "btagBBTXbb"],
-        # "higgs2_btag_morph": ["HiggsSubLeading", "btagBBTXbb_morph_5wp"],
+        # "higgs2_btag_morph": ["HiggsSubLeading", "btagBBTXbb_rescaled_wp"],
         "higgs2_centrality": ["HiggsSubLeading", "centrality"],
         "higgs1_divHHmass": ["HiggsLeading", "divHHmass"],
         "higgs1byhiggs2pt": ["events", "HiggsLeadingByHiggsSubLeadingPt"],
@@ -694,7 +788,7 @@ sig_bkg_boosted_dnn_input_variables_other_group_txbb_wp_txbbwp_nomet_h1txbb_nomo
         "higgs2_reco_phi": ["HiggsSubLeading", "phi"],
         "higgs2_reco_mass": ["HiggsSubLeading", "mass"],
         # "higgs2_btag_dig": ["HiggsSubLeading", "btagBBTXbb"],
-        # "higgs2_btag_morph": ["HiggsSubLeading", "btagBBTXbb_morph_5wp"],
+        # "higgs2_btag_morph": ["HiggsSubLeading", "btagBBTXbb_rescaled_wp"],
         "higgs2_centrality": ["HiggsSubLeading", "centrality"],
         "higgs1_divHHmass": ["HiggsLeading", "divHHmass"],
         "higgs1byhiggs2pt": ["events", "HiggsLeadingByHiggsSubLeadingPt"],
@@ -743,7 +837,7 @@ sig_bkg_boosted_dnn_input_variables_other_group_txbb_wp_txbbwp_nomet_h1txbb_nomo
         "higgs2_reco_phi": ["HiggsSubLeading", "phi"],
         # "higgs2_reco_mass": ["HiggsSubLeading", "mass"],
         # "higgs2_btag_dig": ["HiggsSubLeading", "btagBBTXbb"],
-        # "higgs2_btag_morph": ["HiggsSubLeading", "btagBBTXbb_morph_5wp"],
+        # "higgs2_btag_morph": ["HiggsSubLeading", "btagBBTXbb_rescaled_wp"],
         "higgs2_centrality": ["HiggsSubLeading", "centrality"],
         "higgs1_divHHmass": ["HiggsLeading", "divHHmass"],
         "higgs1byhiggs2pt": ["events", "HiggsLeadingByHiggsSubLeadingPt"],
@@ -784,7 +878,7 @@ bkg_morphing_boosted_dnn_input_variables_other_group_njets = OrderedDict(
         "higgs1_reco_eta": ["HiggsLeading", "eta"],
         "higgs1_reco_phi": ["HiggsLeading", "phi"],
         # "higgs1_reco_mass": ["HiggsLeading", "mass"],
-        "higgs1_btag_dig": ["HiggsLeading", "btagBBTXbb_morph_5wp"],
+        "higgs1_btag_dig": ["HiggsLeading", "btagBBTXbb_rescaled_wp"],
         # "higgs1_btag_morph": ["HiggsLeading", "btagBBTXbb_morph"],
         "higgs1_centrality": ["HiggsLeading", "centrality"],
         "higgs2_reco_pt": ["HiggsSubLeading", "pt"],
@@ -980,7 +1074,7 @@ bkg_morphing_boosted_dnn_input_variables = OrderedDict(
         "higgs1_reco_phi": ["HiggsLeading", "phi"],
         # "higgs1_reco_mass": ["HiggsLeading", "mass"],
         "higgs1_centrality": ["HiggsLeading", "centrality"],
-        "higgs1_btag_dig": ["HiggsLeading", "btagBBTXbb_morph_5wp"],
+        "higgs1_btag_dig": ["HiggsLeading", "btagBBTXbb_rescaled_wp"],
         "higgs1_btagBB": ["HiggsLeading", "btagBB"],
         "higgs2_reco_pt": ["HiggsSubLeading", "pt"],
         "higgs2_reco_eta": ["HiggsSubLeading", "eta"],
@@ -2105,14 +2199,14 @@ sig_bkg_boosted_dnn_input_variables = OrderedDict(
         "higgs1_reco_phi": ["HiggsLeading", "phi"],
         "higgs1_reco_mass": ["HiggsLeading", "mass"],
         "higgs1_centrality": ["HiggsLeading", "centrality"],
-        "higgs1_btag_dig": ["HiggsLeading", "btagBBTXbb_morph_5wp"],
+        "higgs1_btag_dig": ["HiggsLeading", "btagBBTXbb_rescaled_wp"],
         # "higgs1_btagBB": ["HiggsLeading", "btagBB"],
         "higgs2_reco_pt": ["HiggsSubLeading", "pt"],
         "higgs2_reco_eta": ["HiggsSubLeading", "eta"],
         "higgs2_reco_phi": ["HiggsSubLeading", "phi"],
         "higgs2_reco_mass": ["HiggsSubLeading", "mass"],
         "higgs2_centrality": ["HiggsSubLeading", "centrality"],
-        "higgs2_btag_dig": ["HiggsSubLeading", "btagBBTXbb_morph_5wp"],
+        "higgs2_btag_dig": ["HiggsSubLeading", "btagBBTXbb_rescaled_wp"],
         # "higgs2_btagBB": ["HiggsSubLeading", "btagBB"],
         "higgs1_DeltaR_Hj": ["HiggsLeading", "dR_Hjet_min"],
         "higgs1_mass_Hj": ["HiggsLeading", "m_Hjet_min_dR"],

@@ -45,6 +45,13 @@ default_onnx_model_dict = {
     # DNN reweighting 2b (or mixed) data to 4b data; produces the per-event
     # `bkg_morphing_dnn_weight` applied in the `*_postW` categories.
     "bkg_morphing_dnn": "",
+    # Template version of the morphing weight, from the same 4-node multiclass model
+    # (ML_pytorch `kfold_morphing_ttbar_subtracted_template_*.onnx`): same ratio, but the
+    # numerator r0 - alpha * r2 of the ttbar subtraction is not clipped to >= 0, so the weight can
+    # be negative. Produces `bkg_morphing_dnn_weight_template`. It has the same inputs
+    # (`bkg_morphing_dnn_input_variables`) as `bkg_morphing_dnn`. Used according to
+    # `bkg_morphing_weight_mode`.
+    "bkg_morphing_dnn_template": "",
     # Signal vs background classifier; produces `sig_bkg_dnn_score`.
     "sig_bkg_dnn": "",
     # Ensemble of morphing models used to estimate the spread (systematic
@@ -222,6 +229,36 @@ default_config_options_dict = {
     "old_wp_def": False,
     # Boosted only: order the FatJets by `btagBBTXbb` instead of `btagBB`.
     "TXbb_order": False,
+    # Boosted only (50GeV setting): TXbb cuts in the low-TXbb regions (A, B) that match the TXbb working
+    # points of the high-TXbb regions (C, D) by quantile mapping, used to define
+    # `btagBBTXbb_CDF_rescaled_WPs`, which is then the rescaled TXbb `btagBBTXbb_rescaled_wp` read downstream. Path to the JSON written by
+    # `scripts/find_txbb_cdf_wp_cuts.py` (or the dict itself). Empty: the column is not defined and the rescaling is the linear one.
+    "txbb_cdf_wp_cuts": "",
+    # Boosted only (50GeV setting): same for the LEADING Higgs, used to define
+    # `HiggsLeading.btagBBTXbb_CDF_rescaled_WPs`. Path to the JSON written by
+    # `scripts/find_txbb_cdf_wp_cuts.py --higgs leading` (or the dict itself). Needs `txbb_cdf_wp_cuts`.
+    # Two forms: flat `cuts_A` (4 cuts, marginal map) or nested `cuts_A` (5x4, `conditional: true`, written with `--conditional`):
+    # one row of 4 leading cuts per subleading working-point index s (-1: always exceeded), derived with the subleading cuts
+    # stored in `subleading_cuts_A`, which must equal `txbb_cdf_wp_cuts`.
+    # Unlike the subleading Higgs it is applied by region (the leading TXbb in A, B overlaps C, D): A, B (subleading
+    # TXbb <= threshold) use the quantile map, C, D the nominal working-point index. Empty: the column is not defined.
+    "txbb_cdf_wp_cuts_leading": "",
+    # Boosted only: merge the subleading working-point indices above this one into it, i.e.
+    # `btagBBTXbb_rescaled_wp = min(index, txbb_cdf_max_wp)` (the source columns are not merged). With 3 the subleading index takes the values 1, 2, 3 (3 = TXbb > 0.95
+    # in C, D and the quantile-matched equivalent in A, B, so the WPs 0.95, 0.975, 0.99 are merged). The 4 cuts of `txbb_cdf_wp_cuts` stay as they
+    # are. Category cuts must then sit on the WPs below the cap (0.8, 0.95) and the `txbbwp<i>` closure categories stop at the merged bin.
+    # 0: off (all 5 working points). Allowed: 2..5.
+    # LINEAR MODE: without `txbb_cdf_wp_cuts` the rescaled index is the one of the linear rescaling, `btagBBTXbb_morph_5wp`.
+    "txbb_cdf_max_wp": 0,
+    # Boosted only: in the control regions (A, B) remove the events whose nominal leading working-point index
+    # (`HiggsLeading.btagBBTXbb_5wp`) is below the rescaled subleading one, `btagBBTXbb_rescaled_wp` (`hh4b_boosted_lead_ge_sub`).
+    # C and D are not cut.
+    "cut_sub_above_lead": False,
+    # Boosted only: preselection cut `HiggsLeading btagBBTXbb > boosted_lead_txbb_min` (strict), added to `preselections` in the three
+    # VBF_HH4b_boosted_config*.py templates (they do not use `define_preselection`). It acts on all events, also on region D and on MC
+    # (`hh4b_boosted_lead_txbb_min`). With TXbb_order the leading jet has the larger TXbb, so in C, D (subleading TXbb > 0.65) it removes
+    # nothing when set to 0.65. 0.0: off.
+    "boosted_lead_txbb_min": 0.0,
     # b-tag SF studies only: compute the b-tag scale factors using only the
     # 5 leading jets instead of all the `JetGood`.
     "only5jetsbSF": False,
@@ -324,10 +361,22 @@ default_config_options_dict = {
     # `boosted_bdt_score` and `boosted_bdt_vbf_score`. Empty string disables it.
     "bdt_model": "",
     "boosted_full_sideband": False,
+    # Define the categories in bins of the TXbb working point (`txbbwp<i>`), in region C (nominal TXbb) and in
+    # region A_postW (morphed TXbb), to check the closure of the morphing per working point. Needs
+    # `bkg_morphing_dnn` and `bkg_morphing_direction == "btag"`.
+    "boosted_txbb_wp_categories": False,
+    # Which morphing weight is evaluated and applied in the `*_postW` categories:
+    #   "training": `bkg_morphing_dnn` (numerator clipped to >= 0), applied as the category weight (default)
+    #   "both"    : `bkg_morphing_dnn` and `bkg_morphing_dnn_template` are evaluated; the training weight is the
+    #               category weight and the template weight is saved as the column `events_bkg_morphing_dnn_weight_template`
+    #               in the data `*_postW` categories (scripts: --morph-weight template)
+    #   "template": only `bkg_morphing_dnn_template` is evaluated and applied as the category weight, so the
+    #               histograms and the `weight` column of the `*_postW` categories are the template weight; the training
+    #               weight is neither evaluated nor saved (for the runs of the datacards)
+    "bkg_morphing_weight_mode": "training",
     # Size of the signal and control regions in the boosted topology
     "region_setting": "50GeV",
     # Boosted region definition either by the leading or subleading Higgs mass
-    "lead_sublead": "lead",
     # Direction of the boosted background morphing in the ABCD plane:
     #   "btag" : along the subleading TXbb, trained A -> C (mass sideband) and applied to B
     #            (defines `boosted_control_region_B_postW`)
@@ -338,8 +387,9 @@ default_config_options_dict = {
     #   QCD sideband   : boosted_signal_sideband_region_C_<cat> (+ boosted_control_sideband_region_A_<cat>_postW)
     #   ttbar sideband : boosted_signal_ttbar_region_E(_<cat>), both Higgs masses above the signal window
     #                    (+ low-TXbb counterpart boosted_control_ttbar_region_F(_<cat>)_postW for the QCD in E)
-    # The categories in the sidebands use the DNN/BDT scores evaluated with the Higgs masses shifted into the
-    # signal window (`*_qcdsb` and `*_ttsb` scores). Only for bkg_morphing_direction "btag" and the lower sideband.
+    # The categories in the sidebands use the DNN/BDT scores evaluated with the Higgs mass shifted into the
+    # signal window (`*_qcdsb`: the ABCD Higgs; `*_ttsb`: the leading Higgs only, the subleading one is not shifted).
+    # Only for bkg_morphing_direction "btag" and the lower sideband.
     "boosted_fit_sidebands": False,
     "boosted_EF_bothHiggs_cut": True,
     "boosted_no_ggf_cat_cut": False,
