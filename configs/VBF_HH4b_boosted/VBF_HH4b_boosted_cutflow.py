@@ -89,7 +89,7 @@ preselection = define_preselection(config_options_dict)
 
 # Define the samples to process
 sample_ggF_list = [
-    # "GluGlutoHHto4B_kl-1p00_kt-1p00_c2-0p00",
+    "GluGlutoHHto4B_kl-1p00_kt-1p00_c2-0p00",
     # "GluGlutoHHto4B_kl-m2p00_kt-1p00_c2-0p00_skimmed",
     # "GluGlutoHHto4B_kl-m1p00_kt-1p00_c2-0p00_skimmed",
     # "GluGlutoHHto4B_kl-5p00_kt-1p00_c2-0p00_skimmed",
@@ -123,7 +123,7 @@ sample_VBF_list=[
     # "VBFHHto4B_CV_m1p83_C2V_3p57_C3_m3p39",
     # "VBFHHto4B_CV_m2p12_C2V_3p87_C3_m5p96",
     # "VBFHHto4B_CV_2p12_C2V_3p87_C3_m5p96",
-    # "VBFHHto4B_CV_1_C2V_0_C3_1",
+    "VBFHHto4B_CV_1_C2V_0_C3_1",
     # "VBFHHto4B_CV_1_C2V_1_C3_1",
 ]
 sample_list = (
@@ -275,6 +275,7 @@ column_list = get_columns_list(
         "JetGood": ["pt", "eta", "phi", "mass", "pt_raw", "mass_raw"],
         "FatJetGood": ["pt", "eta", "phi", "msoftdrop", "mass_orig", "mass", "mass_x2p", "btagBBTXbb", "pt_raw", "mass_raw", "msoftdrop_raw"],
         "events": ["HT_jetJetGood", "nJetGood", "HT_jetJet", "nJet", "nFatJet", "nFatJetGood", "event", "luminosityBlock"],
+        "ElectronGood": ["pt", "eta", "phi", "mass"],
         # "events": ["HT_jetJetGoodVBF", "HT_jetJetGood", "nJetGood", "nFatJetGoodSelected", "event", "boosted_bdt_score", "boosted_bdt_vbf_score", "mjjJetGoodVBFGood", "mjjJetGoodVBF", "mjjJetGoodVBF", "detaJetGoodVBF", "detaJetGoodVBFGood", "HiggsLeadingByHiggsSubLeadingPt"],
         # "JetGoodVBFNearHiggsLeading": ["pt", "eta", "phi", "mass"],
         # "JetGoodVBFNearHiggsSubLeading": ["pt", "eta", "phi", "mass"],
