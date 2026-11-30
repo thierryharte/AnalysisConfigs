@@ -7,10 +7,10 @@ from configs.HH4b_common.config_files.default_config import default_config_optio
 
 
 onnx_model_dict  |= {
-    # "bkg_morphing_dnn": "/work/tharte/datasets/ML_pytorch_matteo/out/kfold/boosted_vbf/1e-4_e20drop95_boosted_50GeV_lower_band_txbbwps_nomet_h1nomorph/kfold_onnx/kfold_morphing_ttbar_subtracted_average.onnx",
+    "bkg_morphing_dnn": "/work/tharte/datasets/ML_pytorch_matteo/out/kfold/boosted_vbf/1_16_23_1e-4_e20drop95_boosted_aligned_cutflow_cdf/kfold_onnx/kfold_morphing_ttbar_subtracted_median.onnx",
     # "bkg_morphing_spread_dnn": "/work/tharte/datasets/ML_pytorch/out/bkg_reweighting/DHH_method_20_runs_postEE/best_models/ratio/all_ratios_model_onnx.onnx", # --> training on postEE
     # "sig_bkg_dnn": "/work/tharte/datasets/ML_pytorch_matteo/out/sig_bkg_classifier/boosted/1e-4_e20drop95_minDelta1em5_boosted_signal_background_classifier_50GeV_txbbwps_nomet_h2mass/state_dict/model_best_epoch_88.onnx",
-    # "sig_bkg_dnn": "/work/tharte/datasets/ML_pytorch_matteo/out/sig_bkg_classifier/boosted/1e-4_e20drop95_minDelta1em5_boosted_signal_background_classifier_50GeV_txbbwps_nomet_h2mass_2fold_by_events/kfold_onnx/kfold_classifier_event_fold.onnx",
+    "sig_bkg_dnn": "/work/tharte/datasets/ML_pytorch_matteo/out/sig_bkg_classifier/boosted/1_16_23_1e-4_e20drop95_minDelta1em5_boosted_signal_bkg_aligned_cutflow_cdf/kfold_onnx/kfold_classifier_event_fold.onnx",
 }
 
 
@@ -37,11 +37,34 @@ config_options_dict |= {
     "max_num_jets_add_vbf": 2,
     "TXbb_order": True,
     "boosted_fit_sidebands": True,
-    "boosted_no_ggf_cat_cut": True,
+    # Preselection = aligned cutflow of VBF_HH4b_boosted_cutflow.py (only read by the template VBF_HH4b_boosted_config.py)
+    "alignment_cutflow_preselection": True,
     "region_setting": "50GeV",  # This defines the size of the signal and control regions in the boosted topology
     "cut_sub_above_lead": True,
-    "txbb_cdf_wp_cuts": "",
+    "txbb_cdf_wp_cuts": {
+        "region_setting": "50GeV",
+        "wps_C": [
+            0.8,
+            0.95,
+            0.975,
+            0.99
+        ],
+        "percentiles": [
+            0.7121274550199148,
+            0.9890811701689328,
+            0.9984205466282104,
+            0.99993132811427
+        ],
+        "cuts_A": [
+            0.24522128854703637,
+            0.5588154534179584,
+            0.6310805876804183,
+            0.6493271585349736
+        ]
+    },
     "txbb_cdf_max_wp": 3,
-    "optimised_signal_cuts": {"txbb_c1": 0.95, "bdt_ggf_c1": -1, "txbb_vbf": 0.8, "bdt_vbf": -1, "txbb_c2a": 0.8, "bdt_ggf_c2b": -1, "bdt_ggf_bkg": -1},
-    "save_chunk": "root://t3dcachedb03.psi.ch:1094//pnfs/psi.ch/cms/trivcat/store/user/tharte/HH4b/1_16_23_boosted_dnn_fit_thierry_kfold_sigbkg_cdf_negweights",
+    "boosted_no_ggf_cat_cut": True,
+    # Need to activate only after I ran the signal_vs_bkg_score. Otherwise, it does not work...
+    # "optimised_signal_cuts": {"txbb_c1": 0.95, "bdt_ggf_c1": -1, "txbb_vbf": 0.8, "bdt_vbf": -1, "txbb_c2a": 0.8, "bdt_ggf_c2b": -1, "bdt_ggf_bkg": -1},
+    "save_chunk": "root://t3dcachedb03.psi.ch:1094//pnfs/psi.ch/cms/trivcat/store/user/tharte/HH4b/1_16_23_boosted_dnn_fit_thierry_kfold_sigbkg_cdf_negweights_sig_bkg",
 } | onnx_model_dict

@@ -393,4 +393,9 @@ default_config_options_dict = {
     "boosted_fit_sidebands": False,
     "boosted_EF_bothHiggs_cut": True,
     "boosted_no_ggf_cat_cut": False,
+    # If True, use as preselection the full cumulative cutflow of VBF_HH4b_boosted_cutflow.py (alignment studies:
+    # MET filters -> jet veto map -> 0lep -> H1/H2 pT>250 -> A1 HLT -> H1 msd>50 -> H1 pT>300 -> TXbb -> mass)
+    # and its object definitions (params/object_preselection_boosted_cutflow_approach.yaml) instead of the default
+    # boosted preselection. Read by the template VBF_HH4b_boosted_config.py.
+    "alignment_cutflow_preselection": False,
 } | default_onnx_model_dict

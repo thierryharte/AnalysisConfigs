@@ -67,7 +67,7 @@ def with_retries(func, *args):
         except OSError as e:
             if attempt == N_RETRIES - 1:
                 raise
-            logger.warning(f"{func.__name__}{args}: {e}, retry {attempt + 1}/{N_RETRIES - 1}")
+            logger.warning(f"{getattr(func, '__name__', func)}{args}: {e}, retry {attempt + 1}/{N_RETRIES - 1}")
             time.sleep(2 ** attempt)
 
 
@@ -155,7 +155,18 @@ def remove_files(files, storage, n_threads):
         list(pool.map(lambda b: with_retries(storage.remove_many, b), batches))
 
 
-def merge_dir(in_dir, out_dir, max_rows_per_file, n_threads, in_place, compression, door):
+def merge_dir(in_dir, out_dir, max_rows_per_file, n_threads, in_place, compression, door, transform=None, tmp_dir=None,
+              drop_columns=()):
+    """Merge the parquet files of in_dir into out_dir.
+
+    `transform(table, in_dir) -> table` (optional, picklable): applied to the merged table before writing, e.g. to add columns
+    or drop rows (used by add_txbb_cdf_columns.py). With it, files already called merged_* are read too (the input may have been
+    merged in place), and the row check compares with the transformed table. Not combinable with in_place.
+    `tmp_dir`: where the merged files are written before the upload (default: the system temp dir).
+    `drop_columns`: column names removed from every input file before merging (missing ones are ignored).
+    """
+    if transform is not None and in_place:
+        raise ValueError("transform cannot be combined with in_place")
     storage = XRootDStorage(door) if door else PosixStorage()
 
     marker = os.path.join(out_dir, DONE_MARKER)
@@ -171,7 +182,7 @@ def merge_dir(in_dir, out_dir, max_rows_per_file, n_threads, in_place, compressi
 
     files = sorted(
         os.path.join(in_dir, f) for f in os.listdir(in_dir)
-        if f.endswith(".parquet") and not f.startswith(MERGED_PREFIX)
+        if f.endswith(".parquet") and (transform is not None or not f.startswith(MERGED_PREFIX))
     )
     if not files:
         return in_dir, 0, 0, "no input files"
@@ -181,14 +192,23 @@ def merge_dir(in_dir, out_dir, max_rows_per_file, n_threads, in_place, compressi
         tables = list(pool.map(read_file, files))
 
     n_rows_in = sum(t.num_rows for t in tables)
+    if drop_columns:
+        tables = [t.drop_columns([c for c in drop_columns if c in t.column_names]) for t in tables]
+    # A column missing from some chunks is filled with nulls by the permissive
+    # concat, which fails if other chunks declare it non-nullable
+    tables = [t.cast(pa.schema([f.with_nullable(True) for f in t.schema], metadata=t.schema.metadata))
+              for t in tables]
     # permissive promotion handles e.g. null-typed columns from empty chunks
     table = pa.concat_tables(tables, promote_options="permissive")
     del tables
+    if transform is not None:
+        table = transform(table, in_dir)
+    n_rows_expected = table.num_rows
 
     storage.makedirs(out_dir)
     remove_stale_outputs(out_dir, storage)
     written = []
-    with tempfile.TemporaryDirectory() as local_dir:
+    with tempfile.TemporaryDirectory(dir=tmp_dir) as local_dir:
         n_parts = max(1, -(-table.num_rows // max_rows_per_file))
         n_rows_out = 0
         for i in range(n_parts):
@@ -210,10 +230,10 @@ def merge_dir(in_dir, out_dir, max_rows_per_file, n_threads, in_place, compressi
                                    f"local {os.path.getsize(local)}, remote {remote_size}")
             os.remove(local)
 
-        if n_rows_out != n_rows_in:
+        if n_rows_out != n_rows_expected:
             for tmp, _ in written:
                 storage.remove(tmp)
-            raise RuntimeError(f"{in_dir}: row mismatch, read {n_rows_in}, wrote {n_rows_out}")
+            raise RuntimeError(f"{in_dir}: row mismatch, expected {n_rows_expected} (read {n_rows_in}), wrote {n_rows_out}")
 
         for tmp, final in written:
             storage.rename(tmp, final)
@@ -227,7 +247,8 @@ def merge_dir(in_dir, out_dir, max_rows_per_file, n_threads, in_place, compressi
     if in_place:
         remove_files(files, storage, n_threads)
 
-    return in_dir, len(files), n_rows_in, f"-> {len(written)} file(s)"
+    kept = f", {n_rows_expected} rows kept" if transform is not None else ""
+    return in_dir, len(files), n_rows_in, f"-> {len(written)} file(s){kept}"
 
 
 def main():
@@ -242,6 +263,8 @@ def main():
     parser.add_argument("-t", "--threads", type=int, default=8,
                         help="Concurrent file reads per directory (too many gives I/O errors on dCache)")
     parser.add_argument("--compression", default="zstd")
+    parser.add_argument("--drop-columns", nargs="+", default=[], metavar="COL",
+                        help="Columns to remove from the merged output, e.g. HiggsSubLeading_btagBBTXbb_CDF_rescaled_WPs")
     parser.add_argument("--door", default=None,
                         help=f"Write through this xrootd door, e.g. {DEFAULT_DOOR}. "
                              "Default: only if the output is not writable through the mount")
@@ -279,6 +302,7 @@ def main():
                 args.in_place,
                 args.compression,
                 door,
+                drop_columns=args.drop_columns,
             ): d
             for d in leaf_dirs
         }

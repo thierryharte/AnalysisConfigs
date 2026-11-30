@@ -79,6 +79,7 @@ The ABCD plane is defined by the TXbb of the subleading Higgs candidate and by t
 | --- | --- | --- |
 | **TXbb > 0.8 / 0.65** | C: `boosted_signal_sideband_region_C` | D: `boosted_signal_region_D` (signal region) |
 | **TXbb < 0.8 / 0.65** | A: `boosted_control_sideband_region_A` | B: `boosted_control_region_B` |
+Additionally, ttbar sideband regions F (low txbb region) and E (ttbar sideband) are defined. They will be relevant later and sit at 150 - 200 GeV H1 mass.
 
 With `boosted_full_sideband`, the sideband covers both sides of the mass window.
 
@@ -132,6 +133,14 @@ depend on the option):
    in each WP bin, for the quantile map and for the linear morph.
 3. Add `"txbb_cdf_wp_cuts": "<cuts_dir>/txbb_cdf_wp_cuts.json"` to the config options and rerun. The column
    `HiggsSubLeading_btagBBTXbb_CDF_rescaled_WPs` is then saved next to `btagBBTXbb_morph_5wp`, and `btagBBTXbb_rescaled_wp` is the CDF index.
+
+Shortcut without the second PocketCoffea pass: `scripts/add_txbb_cdf_columns.py <save_chunk dir>` derives the cuts from the DATA
+parquet files of A and C (same quantile map), adds `HiggsSubLeading_btagBBTXbb_CDF_rescaled_WPs`, overwrites `HiggsSubLeading_btagBBTXbb_rescaled_wp`
+(capped with `--txbb-cdf-max-wp`, default 3), adds `HiggsLeading_btagBBTXbb_5wp`, applies the `cut_sub_above_lead` cut to the `boosted_control`
+categories (off with `--no-lead-ge-sub`) and merges the chunks (as `merge_parquet_chunks.py`) into `<save_chunk dir>_cdfadded`, which is the
+input of the morphing training. The input is only read. The initial run has to be made with `cut_sub_above_lead: False` (otherwise A, B, F are
+already cut with the linear index); the runs applying the models need the printed `txbb_cdf_wp_cuts` inline, `cut_sub_above_lead: True` and the
+same `txbb_cdf_max_wp`. Use `--cuts <json>` to reuse existing cuts, `--derive-only` to only derive them.
 
 Setting the option thus switches everything downstream of the subleading-Higgs TXbb to the CDF index, in all four regions
 (A, B, C, D), so that neither the linear morph nor the TXbb shape is used:
@@ -636,3 +645,220 @@ For the last part, we need only root, so no `cmsenv` (also choos path as needed)
 python3 /work/tharte/datasets/AnalysisConfigs_bossted_dev/scripts/plot_sideband_postfit.py postfit_shapes.root -o plots_cat65_inclusive       --inclusive cat95 cat80 cat65 cat09vbf --fitdiag fitDiagnostics.SBonly.root
 ```
 
+
+
+# Alternative quicker runs (only 2 times PocketCoffea instead of 4 times)
+To improve the speed for our workflow, two scripts were altered, that can save two PocketCoffea runs in between.
+The altered workflow follows these steps:
+
+## Run PocketCoffea without model
+First we need the initial cutflow down to the regions A, B, C, D, E and F.
+For this we run pocket-coffea as always (following just an example, of course, the paths need to be adjusted):
+```bash
+run_pocket_coffea boosted_dnn_fit_thierry_kfold_sigbkg_cdf_negweights.py VBF_HH4b_boosted_config.py params/t3_run_options.yaml /work/tharte/datasets/samples_vbf_boosted/other_group/1_16_23_aligned_cutflow_cdf_no_model
+```
+
+## Add CDF reweighted H2 txbb
+This step can be skipped if only the linear reweighting of H2 is desired. Otherwise, we want to calculate the quantiles and add them to our files (changing pocket-coffea output) and also add them to the future configs:
+This file needs to point only to the pnfs files. It will create a new set of files in the same path, but with `_cdfadded` suffix:
+```bash
+python scripts/add_txbb_cdf_columns.py /pnfs/psi.ch/cms/trivcat/store/user/tharte/HH4b/1_16_23_boosted_dnn_fit_thierry_kfold_sigbkg_cdf_negweights
+```
+From its output, the cdf quantiles have to be filled into the respective config file
+
+## Morphing
+For the morphing, a small thing is changed now. We need to add, which pnfs files are to be used. this requires this line:
+```
+parquet_dir: /pnfs/psi.ch/cms/trivcat/store/user/tharte/HH4b/1_16_23_boosted_dnn_fit_thierry_kfold_sigbkg_cdf_negweights_cdfadded
+```
+Alternatively, the `save_chunks` parameter in `config.json` can also be altered.
+Otherwise, the morphing goes as always:
+
+### Determine ttbar fraction
+```bash
+python /work/tharte/datasets/ML_pytorch_matteo/ml_pytorch/scripts/compute_alpha.py
+```
+Output:
+```bash
+region                                     N_data      N_ttbar     alpha    MCstat
+boosted_signal_region_D                     10338       2640.1    0.2554    0.0019
+boosted_signal_sideband_region_C            14562       1583.6    0.1088    0.0010 <-- This is the relevant alpha
+boosted_control_region_B                    71663      16299.7    0.2274    0.0007
+boosted_control_sideband_region_A          102468       9749.6    0.0951    0.0004
+```
+
+## Signal versus background
+Again, we do not rerun pocket-coffea, but we run the morphing inference on the fly. This needs the addition of:
+- Which collection needs to be reweighted
+- What reweighting model do we use
+- Waht are the inputs to this model
+
+This can look something in the structure of this:
+```
+classes:
+  QCD:
+    sample: [...]
+    region: [boosted_control_region_B]        # not _postW
+    dataset: [...]
+    lbl: 0
+    bkg_morphing: True                         # or a list of regions from this class
+
+bkg_morphing_onnx: /path/to/kfold_onnx/final_model_kfold.onnx
+bkg_morphing_input_variables: bkg_morphing_dnn_boosted_bdt_inputs_50GeV_wps_nomet_cdf_merged3_leadge
+```
+
+Otherwise, again, we run as always:
+```bash
+sbatch run_sig_bkg_classifier.sh boosted/1_16_23_1e-4_e20drop95_minDelta1em5_boosted_signal_bkg_aligned_cutflow_cdf.yml
+```
+
+## Run last PocketCoffea with all models
+For the final results, we need to fully rerun PocketCoffea. This then also means, that it can be rerun like that however often we want:
+Things to check:
+- Were CDF quantiles set in?
+- Is bkg morphing model defined (also is it the same as in the signal\_vs\_bkg model?
+- Is sig\_vs\_bkg model defined?
+
+```bash
+run_pocket_coffea boosted_dnn_fit_thierry_kfold_sigbkg_cdf_negweights.py VBF_HH4b_boosted_config.py params/t3_run_options.yaml /work/tharte/datasets/samples_vbf_boosted/other_group/1_16_23_aligned_cutflow_cdf_sig_bkg
+```
+
+## Check reweighting
+First, again combine the files, such that reading them is quick:
+```bash
+R=/pnfs/psi.ch/cms/trivcat/store/user/<path to files>
+sbatch -p standard --account=t3 --time=01:00:00 --mem 10gb --cpus-per-task=8 --wrap="python /work/tharte/datasets/AnalysisConfigs_bossted_dev/scripts/merge_parquet_chunks.py $R -j 8"
+```
+
+Then run the reweighting script:
+```bash
+sbatch -p standard --account=t3 --time=01:00:00 --mem 300gb --cpus-per-task=8 --wrap="python /work/tharte/datasets/AnalysisConfigs_bossted_dev/scripts/plot_2bMorphedvs4b.py -i ./ --boosted --bbtag-direction"
+```
+
+## Create datacards
+This part is exactly the same as before:
+Load environment (will be different for every setup):
+```bash
+cd /work/tharte
+cmssw-el7
+cd software/CMSSW_11_3_4/src
+cmsenv
+#back to the folder with the datacard
+```
+
+Combine the output coffea files for the script:
+```bash
+pocket-coffea merge-outputs -o output_all.coffea output_*.coffea -f
+```
+
+Build the actual datacards:
+```bash
+python /work/tharte/datasets/AnalysisConfigs_bossted_dev/scripts/build_datacards.py -b -i ./output_all.coffea -o datacards_20bins_03unc -mu 0.3 -my 1 -fs -rp -ndnn -mt all -mts
+```
+If you use `-ndnn`, the ggF and VBF contributions will have different folders due to different fit variables. Copy the VBF ones over to the ggF folder.
+
+Combine the files:
+```bash
+combineCards.py qcd_cat09vbf=HH4b_qcdsb_cat09vbf_run3.txt qcd_cat95=HH4b_qcdsb_cat95_run3.txt qcd_cat80=HH4b_qcdsb_cat80_run3.txt qcd_cat65=HH4b_qcdsb_cat65_run3.txt ttsb=HH4b_ttsb_merged_run3.txt cat65=HH4b_merged_cat65_run3.txt cat80=HH4b_merged_cat80_run3.txt cat95=HH4b_merged_cat95_run3.txt cat09vbf=HH4b_merged_cat09vbf_run3.txt > datacard_combined_HH4b_merged.txt
+```
+
+Create the workspace:
+```bash
+text2workspace.py datacard_combined_HH4b_merged.txt -m 125 -P HiggsAnalysis.CombinedLimit.hh_model_13p6TeV:model_default -o datacard_HH4b_merged.root --physics-option doNNLOscaling=True --physics-option doklDependentUnc=True --physics-option doBRscaling=True --physics-option doHscaling=True
+```
+
+### Rate parameter check
+This is more of a sanity check, to see, if the rate parameters are well constrained:
+```bash
+combine -M FitDiagnostics -d datacard_HH4b_merged.root -m 125 \
+  --redefineSignalPOIs r \
+  --setParameters r_gghh=1,r_qqhh=1,kl=1,kt=1,CV=1,C2V=1 \
+  --freezeParameters r_gghh,r_qqhh,kl,kt,CV,C2V \
+  --skipSBFit --cminDefaultMinimizerStrategy 0 \
+  -n .SBonly
+```
+```bash
+PostFitShapesFromWorkspace -w datacard_HH4b_merged.root \
+  -d datacard_combined_HH4b_merged.txt \
+  --output postfit_shapes.root -m 125 \
+  -f fitDiagnostics.SBonly.root:fit_b --postfit --sampling \
+  --freeze r=0,r_gghh=1,r_qqhh=1,kl=1,kt=1,CV=1,C2V=1
+```
+Open another terminal, where you have root installed outside of CMSSW:
+(`micromamba activate rooting`)
+```bash
+python3 /work/tharte/datasets/AnalysisConfigs_bossted_dev/scripts/plot_sideband_postfit.py postfit_shapes.root -o plots_cat65_inclusive       --inclusive cat95 cat80 cat65 cat09vbf --fitdiag fitDiagnostics.SBonly.root
+```
+The output will look something like this:
+```
+bin                                   data           pre-fit          post-fit  data/pre  data/post
+---------------------------------------------------------------------------------------------------
+cat09vbf (incl.)                        36      31.6 ± 2.8         35.8 ± 3.2        1.141      1.006
+cat65 (incl.)                         8139    8600.8 ± 64.5      8074.1 ± 40.8       0.946      1.008
+cat80 (incl.)                         3193    3278.9 ± 37.3      3271.0 ± 30.6       0.974      0.976
+cat95 (incl.)                           96     118.9 ± 6.7         98.8 ± 5.5        0.807      0.972
+qcd_cat09vbf                            57      47.3 ± 4.0         57.2 ± 7.1        1.205      0.997
+qcd_cat65                            15488   15885.7 ± 87.0     15513.6 ± 113.3      0.975      0.998
+qcd_cat80                             6311    5891.2 ± 41.8      6226.0 ± 70.3       1.071      1.014
+qcd_cat95                              231     262.8 ± 10.5       228.1 ± 13.3       0.879      1.013
+ttsb                                   958    1233.3 ± 54.6      1004.0 ± 28.5       0.777      0.954
+
+fit_b: status 0, covQual 3
+
+Free normalisations (rateParams etc., not Gaussian-constrained):
+  rate_QCD_cat09vbf                           1.356 +/- 0.188   (+1.9 sigma from 1)
+  rate_QCD_cat65                              1.004 +/- 0.011   (+0.4 sigma from 1)
+  rate_QCD_cat80                              1.078 +/- 0.015   (+5.3 sigma from 1)
+  rate_QCD_cat95                              0.874 +/- 0.059   (-2.1 sigma from 1)
+  rate_ttbar                                  0.832 +/- 0.055   (-3.1 sigma from 1)
+
+Constrained nuisances pulled by more than 1 sigma (excl. MC-stat):
+  ps_fsr                                     +1.448 +/- 0.792
+```
+
+### Run limits (stat only)
+The following commands are the standard signals I usually check:
+#### SM VBF - stat-only
+```
+  combine -M AsymptoticLimits -d datacard_HH4b_merged.root -m 125 --run blind \
+    --redefineSignalPOIs r_qqhh \
+    --setParameters r=1,r_gghh=1,kl=1,kt=1,CV=1,C2V=1 \
+    --freezeParameters r,r_gghh,kl,kt,CV,C2V,allConstrainedNuisances \
+    --freezeNuisanceGroups autoMCStats -n .C2V1_statonly
+```
+
+#### kappa2V = 0, stat-only expected limit
+  ```
+  combine -M AsymptoticLimits -d datacard_HH4b_merged.root -m 125 --run blind \
+    --redefineSignalPOIs r_qqhh \
+    --setParameters r=1,r_gghh=1,kl=1,kt=1,CV=1,C2V=0 \
+    --freezeParameters r,r_gghh,kl,kt,CV,C2V,allConstrainedNuisances \
+    --freezeNuisanceGroups autoMCStats -n .C2V0_statonly
+  ```
+  
+#### SM ggF
+  ```
+  combine -M AsymptoticLimits -d datacard_HH4b_merged.root -m 125 --run blind \
+    --redefineSignalPOIs r_gghh \
+    --setParameters r=1,r_qqhh=1,kl=1,kt=1,CV=1,C2V=1 \
+    --freezeParameters r,r_qqhh,kl,kt,CV,C2V,allConstrainedNuisances \
+    --freezeNuisanceGroups autoMCStats -n .kl1_statonly
+  ```
+  
+#### SM mu
+
+##### stat only
+  ```
+  combine -M AsymptoticLimits -d datacard_HH4b_merged.root -m 125 --run blind \
+    --redefineSignalPOIs r \
+    --setParameters r_gghh=1,r_qqhh=1,kl=1,kt=1,CV=1,C2V=1 \
+    --freezeParameters r,r_qqhh,kl,kt,CV,C2V,allConstrainedNuisances \
+    --freezeNuisanceGroups autoMCStats -n .kl1_statonly
+  ```
+### Run limits (with stats)
+For the full-systematics version, remove ,allConstrainedNuisances and the --freezeNuisanceGroups option.
+
+The caveat here is, that many of the systematics are not yet defined.
+```
+combine -M AsymptoticLimits -d datacard_HH4b_merged.root -m 125 --run blind     --redefineSignalPOIs r     --setParameters r_gghh=1,r_qqhh=1,kl=1,kt=1,CV=1,C2V=1     --freezeParameters r,r_qqhh,kl,kt,CV,C2V -n .kl1
+```

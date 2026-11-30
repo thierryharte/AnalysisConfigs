@@ -39,7 +39,8 @@ BASELINE = False
 # If True, use as preselection the full cumulative cutflow of VBF_HH4b_boosted_cutflow.py
 # (approach 1: MET filters -> jet veto map -> 0lep -> H1/H2 pT>250 -> A1 HLT -> H1 msd>50
 # -> H1 pT>300 -> TXbb -> mass) instead of the default boosted preselection.
-CUTFLOW_PRESELECTION = False
+# Set with the config option `alignment_cutflow_preselection` (default False).
+CUTFLOW_PRESELECTION = config_options_dict["alignment_cutflow_preselection"]
 
 localdir = os.path.dirname(os.path.abspath(__file__))
 
