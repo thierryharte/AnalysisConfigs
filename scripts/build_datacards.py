@@ -30,7 +30,6 @@ from pocket_coffea.utils.histogram import rebin_hist
 
 # the repository root, for utils_configs (the script is also run without PYTHONPATH=.)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from utils_configs.plot.morphing_weight import read_weight_mode  # noqa: E402
 
 logging.basicConfig(format='%(asctime)s,%(msecs)03d %(name)s %(levelname)s %(message)s',
                     datefmt='%Y-%m-%d %H:%M:%S',
@@ -89,8 +88,8 @@ parser.add_argument(
     "-mu",
     "--max-bkg-unc",
     type=float,
-    help="Minimum-statistics rebinning: merge adjacent bins (per category, left to right) until the relative statistical "
-         "uncertainty of the total background in every bin is at most this value (e.g. 0.3). Applied after --nbins.",
+    help="Minimum-statistics rebinning: merge adjacent bins (per category, right to left) until the relative statistical "
+         "uncertainty of the total background in every bin is at most this value (e.g. 0.3). Applied after --nbins and --flat-signal.",
     default=None,
 )
 parser.add_argument(
@@ -98,6 +97,16 @@ parser.add_argument(
     "--min-bkg-yield",
     type=float,
     help="Minimum-statistics rebinning: additionally require at least this total background yield per bin (e.g. 1.0)",
+    default=None,
+)
+parser.add_argument(
+    "-fsig",
+    "--flat-signal",
+    type=int,
+    help="Flat-signal rebinning of the signal-region templates: per category, the largest number of bins N <= this value "
+         "for which bins of equal SM signal yield (qqHH in the *vbf* categories, ggHH otherwise; most equal-signal partition) all pass the background "
+         "requirement of -mu/-my (always: background > 0). Applied after --nbins (use a fine input binning, i.e. no or a "
+         "large --nbins) and before the minimum-statistics rebinning",
     default=None,
 )
 parser.add_argument(
@@ -184,15 +193,6 @@ parser.add_argument(
          "category, 'all' = a single rate_QCD for all categories, 'cat12' = cat1 and cat2 share rate_QCD_cat12",
 )
 parser.add_argument(
-    "-nqn",
-    "--no-qcd-norm",
-    action="store_true",
-    help="Do not scale the data-driven QCD template with the normalisation factor (sum data - MC bkg) / sum "
-         "reweighted data; the template is used as it comes out of the reweighting and the QCD_norm_stat lnN is "
-         "dropped. Meant to be used with --rate-params (otherwise the QCD normalisation is fixed to the template).",
-    default=False,
-)
-parser.add_argument(
     "-rr",
     "--rate-param-range",
     type=float,
@@ -236,14 +236,6 @@ parser.add_argument(
          "<name>_negative, which enters with minus the same rateParam. --no-split-negative-bins: the bins are clipped to 0",
 )
 parser.add_argument(
-    "--unblind",
-    action="store_true",
-    default=False,
-    help="Boosted only: use the data of the signal region. By default (blinded) the data of all boosted_signal_region_D* "
-         "categories are zeroed right after loading, and data_obs of the signal-region cards is a placeholder (ttbar + QCD "
-         "+ SM signal as written in the card): run Combine with Asimov data (-t -1 or --run blind)",
-)
-parser.add_argument(
     "--thu-hh",
     action="store_true",
     default=False,
@@ -279,19 +271,17 @@ if args.merge_ttsb and not args.fit_sidebands:
 if args.merge_ttsb and args.merge_ttbar != "all":
     logging.warning("--merge-ttsb without --merge-ttbar all: the merged ttbar sideband only constrains a "
                     "yield-weighted sum of the per-category ttbar rateParams")
-if args.no_qcd_norm and not args.rate_params:
-    logging.warning("--no-qcd-norm without --rate-params: the QCD normalisation is fixed to the un-normalised template")
 if args.fit_range is not None and args.fit_range[0] >= args.fit_range[1]:
     parser.error(f"--fit-range: LOW must be smaller than HIGH, got {args.fit_range}")
 if args.single_bin:
     args.nbins = 1
-args.blind = args.boosted and not args.unblind
-if args.blind and args.separate_normalisation:
-    parser.error("--separate-normalisation normalises to the data of the signal region: not possible when blinded (--unblind)")
+# --flat-signal: the binning is flat in the SM VBF signal in the categories with "vbf" in their name, in the SM ggF signal otherwise
+FLAT_SIGNAL_PROCESS_GGF = "ggHH_kl_1_kt_1_13p6TeV_hbbhbb"
+FLAT_SIGNAL_PROCESS_VBF = "qqHH_CV_1_C2V_1_kl_1_13p6TeV_hbbhbb"
 
-BLINDED_REGION_PREFIX = "boosted_signal_region_D"
+# BLINDED_REGION_PREFIX = "boosted_signal_region_D"
 # Signal processes (names of sig_bkg_dict) of the SM point, used for the placeholder data_obs of blinded cards
-SM_SIGNAL_PROCESSES = ["ggHH_kl_1_kt_1_13p6TeV_hbbhbb", "qqHH_CV_1_C2V_1_kl_1_13p6TeV_hbbhbb"]
+# SM_SIGNAL_PROCESSES = ["ggHH_kl_1_kt_1_13p6TeV_hbbhbb", "qqHH_CV_1_C2V_1_kl_1_13p6TeV_hbbhbb"]
 
 LUMI_YAML = Path(__file__).parent.parent / "configs" / "HH4b_common" / "params" / "lumi_systematics.yaml"
 with open(LUMI_YAML) as f:
@@ -617,15 +607,43 @@ def cut_range(histogram, low, high):
 def compute_min_stat_edges(histograms, category, bkg_datasets, meta_dict, max_rel_unc=None, min_yield=None):
     """Bin edges for which every bin of the total background fulfills the minimum statistics requirement.
 
-    Adjacent bins of the variable axis (last axis) are merged from left to right until the summed nominal
-    background has a yield > 0, >= `min_yield` and a relative stat. uncertainty <= `max_rel_unc`.
-    A remaining tail not fulfilling the requirement is merged into the last bin.
+    Adjacent bins of the variable axis (last axis) are merged from right to left (the high-score side matters most)
+    until the summed nominal background has a yield > 0, >= `min_yield` and a relative stat. uncertainty <= `max_rel_unc`.
+    A remaining low-side tail not fulfilling the requirement is merged into the first bin.
 
     :param histograms: histograms of a single variable, layout {sample: {dataset: hist}}
     :param bkg_datasets: background datasets (as in the histograms) entering the total background
     """
+    values, variances, edges = summed_nominal(histograms, category, bkg_datasets, meta_dict, "background")
+
+    new_edges = [edges[-1]]
+    acc_val, acc_var = 0.0, 0.0
+    for i in reversed(range(len(values))):
+        acc_val += values[i]
+        acc_var += variances[i]
+        if bkg_bin_passes(acc_val, acc_var, max_rel_unc, min_yield):
+            new_edges.append(edges[i])
+            acc_val, acc_var = 0.0, 0.0
+    if not np.isclose(new_edges[-1], edges[0]):
+        if len(new_edges) > 1:
+            new_edges[-1] = edges[0]
+        else:
+            new_edges.append(edges[0])
+    new_edges = np.array(new_edges[::-1])
+
+    # Report the resulting background statistics per bin
+    bin_val = merge_bins(values, edges, new_edges)
+    bin_unc = np.sqrt(merge_bins(variances, edges, new_edges))
+    logger.info(f"Min-stat rebinning for {category}: {len(edges) - 1} -> {len(new_edges) - 1} bins, edges {new_edges.tolist()}")
+    logger.info(f"  bkg yield per bin: {np.round(bin_val, 2).tolist()}")
+    logger.info(f"  bkg rel. unc. per bin: {np.round(bin_unc / np.where(bin_val > 0, bin_val, np.nan), 3).tolist()}")
+    return new_edges
+
+
+def summed_nominal(histograms, category, datasets, meta_dict, what):
+    """Nominal values, variances (in-range bins) and edges of the variable axis, summed over `datasets` in `category`"""
     values, variances, edges = 0.0, 0.0, None
-    for dataset in bkg_datasets:
+    for dataset in datasets:
         sample = meta_dict[dataset]["sample"]
         if dataset not in histograms.get(sample, {}):
             continue
@@ -639,39 +657,90 @@ def compute_min_stat_edges(histograms, category, bkg_datasets, meta_dict, max_re
         variances = variances + view["variance"]
         edges = histogram.axes[-1].edges
     if edges is None:
-        raise ValueError(f"No background histograms found for category {category}")
+        raise ValueError(f"No {what} histograms found for category {category}")
+    return np.asarray(values, dtype=float), np.asarray(variances, dtype=float), edges
 
-    def passes(val, var):
-        if val <= 0:
-            return False
-        if min_yield is not None and val < min_yield:
-            return False
-        if max_rel_unc is not None and np.sqrt(var) / val > max_rel_unc:
-            return False
-        return True
 
-    new_edges = [edges[0]]
-    acc_val, acc_var = 0.0, 0.0
-    for i in range(len(values)):
-        acc_val += values[i]
-        acc_var += variances[i]
-        if passes(acc_val, acc_var):
-            new_edges.append(edges[i + 1])
-            acc_val, acc_var = 0.0, 0.0
-    if not np.isclose(new_edges[-1], edges[-1]):
-        if len(new_edges) > 1:
-            new_edges[-1] = edges[-1]
-        else:
-            new_edges.append(edges[-1])
-    new_edges = np.array(new_edges)
+def bkg_bin_passes(val, var, max_rel_unc=None, min_yield=None):
+    """Minimum statistics requirement on the total background of one bin"""
+    if val <= 0:
+        return False
+    if min_yield is not None and val < min_yield:
+        return False
+    if max_rel_unc is not None and np.sqrt(var) / val > max_rel_unc:
+        return False
+    return True
 
-    # Report the resulting background statistics per bin
+
+def merge_bins(values, edges, new_edges):
+    """Sum the per-bin `values` on `edges` into the bins of `new_edges` (a subset of `edges`)"""
     idx = np.searchsorted(edges, new_edges[:-1] + 0.5 * np.min(np.diff(edges))) - 1
-    bin_val = np.add.reduceat(np.asarray(values), idx)
-    bin_unc = np.sqrt(np.add.reduceat(np.asarray(variances), idx))
-    logger.info(f"Min-stat rebinning for {category}: {len(edges) - 1} -> {len(new_edges) - 1} bins, edges {new_edges.tolist()}")
+    return np.add.reduceat(values, idx)
+
+
+def flat_signal_partitions(signal, edges, n_max):
+    """Most equal-signal partitions of `signal` into exactly N bins, for every N in [1, n_max]: {N: edges}.
+
+    The new edges are a subset of `edges`. For each N, the partition minimises sum_b (s_b - total / N)^2 over all
+    ways to merge the input bins into N bins with positive signal each (dynamic programming; for fixed N this is
+    the same as minimising sum_b s_b^2, so one pass gives every N). The input binning limits how flat it can get:
+    an N that cannot be built (fewer input bins with signal than N) is missing from the result.
+    """
+    signal = np.asarray(signal, dtype=float)
+    m = len(signal)
+    cum = np.concatenate([[0.0], np.cumsum(signal)])
+    # seg[i, j]: cost of one new bin made of the input bins i .. j - 1 (only for i < j and positive signal)
+    seg_signal = cum[None, :] - cum[:, None]
+    seg = np.where(np.triu(np.ones((m + 1, m + 1), dtype=bool), 1) & (seg_signal > 0), seg_signal**2, np.inf)
+    del seg_signal
+    cost = np.full(m + 1, np.inf)
+    cost[0] = 0.0
+    back, partitions = [], {}
+    for n in range(1, n_max + 1):
+        # cost[j]: best cost of the first j input bins in n bins; back[n - 1][j]: start of the last of these bins
+        total_cost = cost[:, None] + seg
+        start = np.argmin(total_cost, axis=0)
+        cost = total_cost[start, np.arange(m + 1)]
+        back.append(start)
+        if np.isfinite(cost[m]):
+            idx = [m]
+            for k in range(n - 1, -1, -1):
+                idx.append(back[k][idx[-1]])
+            partitions[n] = np.asarray(edges)[idx[::-1]]
+    return partitions
+
+
+def compute_flat_signal_edges(histograms, category, sig_datasets, bkg_datasets, meta_dict, n_max,
+                              max_rel_unc=None, min_yield=None):
+    """Flat-signal bin edges: the largest N in [1, n_max] whose most equal-signal partition (flat_signal_partitions)
+    passes the background requirement in every bin. If not even a single bin passes, that single bin is returned
+    with a warning."""
+    signal, _, edges = summed_nominal(histograms, category, sig_datasets, meta_dict, "signal")
+    bkg_val, bkg_var, bkg_edges = summed_nominal(histograms, category, bkg_datasets, meta_dict, "background")
+    if not np.allclose(edges, bkg_edges):
+        raise ValueError(f"{category}: signal and background histograms have different binnings")
+    total = signal.sum()
+    if total <= 0:
+        raise ValueError(f"Flat-signal rebinning for {category}: total SM signal {total} <= 0")
+
+    partitions = flat_signal_partitions(signal, edges, n_max)
+    chosen = None
+    for n in sorted(partitions, reverse=True):
+        new_edges = partitions[n]
+        bin_val, bin_var = merge_bins(bkg_val, edges, new_edges), merge_bins(bkg_var, edges, new_edges)
+        if all(bkg_bin_passes(v, s, max_rel_unc, min_yield) for v, s in zip(bin_val, bin_var)):
+            chosen = n
+            break
+    if chosen is None:
+        logger.warning(f"Flat-signal rebinning for {category}: even a single bin fails the background requirement")
+        # new_edges and the bin sums are those of the last tried N = 1
+
+    sig_frac = merge_bins(signal, edges, new_edges) / total
+    logger.info(f"Flat-signal rebinning for {category}: {len(edges) - 1} -> {len(new_edges) - 1} bins "
+                f"(max {n_max}, chosen N {chosen}), edges {np.round(new_edges, 5).tolist()}")
+    logger.info(f"  SM signal fraction per bin: {np.round(sig_frac, 3).tolist()}")
     logger.info(f"  bkg yield per bin: {np.round(bin_val, 2).tolist()}")
-    logger.info(f"  bkg rel. unc. per bin: {np.round(bin_unc / np.where(bin_val > 0, bin_val, np.nan), 3).tolist()}")
+    logger.info(f"  bkg rel. unc. per bin: {np.round(np.sqrt(bin_var) / np.where(bin_val > 0, bin_val, np.nan), 3).tolist()}")
     return new_edges
 
 
@@ -905,11 +974,7 @@ def create_new_region(coffea_file, cat_name, sig_region_name, bkg_region_name, f
     # == variables ==
     # One global factor (from the fit variable, flow included) for all eras and variables
     mc_bkg_datasets = [d for datasets in sig_bkg_dict["background"].values() for d in datasets if "DATA" not in d]
-    if args.no_qcd_norm:
-        # Scale 1.0 (not None): the reweighted data still needs the 'nominal' variation axis
-        norm_factor, norm_rel_unc = 1.0, None
-        logger.info(f"--no-qcd-norm: QCD template in {cat_name} is not normalised")
-    elif args.separate_normalisation:
+    if args.separate_normalisation:
         norm_factor, norm_rel_unc = compute_norm_factor(coffea_file["variables"][fit_variable], sig_region_name, bkg_region_name, mc_bkg_datasets)
     else:
         norm_factor, norm_rel_unc = compute_norm_factor(coffea_file["variables"][fit_variable], sig_control_region_name, bkg_control_region_name, mc_bkg_datasets)
@@ -944,77 +1009,77 @@ def create_new_region(coffea_file, cat_name, sig_region_name, bkg_region_name, f
 
 
 
-def blind_signal_region_data(coffea_file):
-    """Zero the data of all signal-region categories (histograms, cutflow, sumw) in place, so that it cannot reach
-    any card, shape file or log. Saved columns are dropped altogether."""
-    def zeroed(entry):
-        if isinstance(entry, dict):
-            return {key: zeroed(value) for key, value in entry.items()}
-        return type(entry)(0)
+# def blind_signal_region_data(coffea_file):
+#     """Zero the data of all signal-region categories (histograms, cutflow, sumw) in place, so that it cannot reach
+#     any card, shape file or log. Saved columns are dropped altogether."""
+#     def zeroed(entry):
+#         if isinstance(entry, dict):
+#             return {key: zeroed(value) for key, value in entry.items()}
+#         return type(entry)(0)
+# 
+#     n_hists = 0
+#     for samples in coffea_file["variables"].values():
+#         for datasets in samples.values():
+#             for dataset, histogram in datasets.items():
+#                 if "DATA" not in dataset:
+#                     continue
+#                 cat_idx = list(histogram.axes.name).index("cat")
+#                 for cat in histogram.axes["cat"]:
+#                     if not cat.startswith(BLINDED_REGION_PREFIX):
+#                         continue
+#                     index = [slice(None)] * histogram.ndim
+#                     index[cat_idx] = histogram.axes["cat"].index(cat)
+#                     view = histogram.view(flow=True)
+#                     view["value"][tuple(index)] = 0.0
+#                     view["variance"][tuple(index)] = 0.0
+#                     n_hists += 1
+#     for key in ("cutflow", "sumw", "sumw2"):
+#         for cat, datasets in coffea_file[key].items():
+#             if cat.startswith(BLINDED_REGION_PREFIX):
+#                 for dataset in datasets:
+#                     if "DATA" in dataset:
+#                         datasets[dataset] = zeroed(datasets[dataset])
+#     coffea_file["columns"] = {}
+#     if n_hists == 0:
+#         raise ValueError(f"Blinding: no data histogram with a {BLINDED_REGION_PREFIX}* category found")
+#     logger.info(f"BLINDED: zeroed the data of the {BLINDED_REGION_PREFIX}* categories in {n_hists} histograms")
 
-    n_hists = 0
-    for samples in coffea_file["variables"].values():
-        for datasets in samples.values():
-            for dataset, histogram in datasets.items():
-                if "DATA" not in dataset:
-                    continue
-                cat_idx = list(histogram.axes.name).index("cat")
-                for cat in histogram.axes["cat"]:
-                    if not cat.startswith(BLINDED_REGION_PREFIX):
-                        continue
-                    index = [slice(None)] * histogram.ndim
-                    index[cat_idx] = histogram.axes["cat"].index(cat)
-                    view = histogram.view(flow=True)
-                    view["value"][tuple(index)] = 0.0
-                    view["variance"][tuple(index)] = 0.0
-                    n_hists += 1
-    for key in ("cutflow", "sumw", "sumw2"):
-        for cat, datasets in coffea_file[key].items():
-            if cat.startswith(BLINDED_REGION_PREFIX):
-                for dataset in datasets:
-                    if "DATA" in dataset:
-                        datasets[dataset] = zeroed(datasets[dataset])
-    coffea_file["columns"] = {}
-    if n_hists == 0:
-        raise ValueError(f"Blinding: no data histogram with a {BLINDED_REGION_PREFIX}* category found")
-    logger.info(f"BLINDED: zeroed the data of the {BLINDED_REGION_PREFIX}* categories in {n_hists} histograms")
 
-
-def fill_placeholder_data(histograms, category, meta_dict):
-    """Return a copy of `histograms` ({sample: {dataset: hist}}) in which the data of `category` is the sum of the
-    backgrounds and the SM signal, as written in the card (negative bins clipped per process, as the Datacard does, except for the
-    data-driven background whose negative bins are kept by split_negative_bins).
-    This is NOT a fit-consistent Asimov dataset (no model scalings): fit with -t -1 / --run blind."""
-    expected = 0.0
-    processes = {p: sig_bkg_dict["signal"][p] for p in SM_SIGNAL_PROCESSES}
-    processes.update(sig_bkg_dict["background"])
-    for datasets in processes.values():
-        keeps_negative = args.rate_params and args.split_negative_bins and "DATA" in datasets[0]
-        total = 0.0
-        for dataset in datasets:
-            histogram = histograms[meta_dict[dataset]["sample"]][dataset]
-            selection = {"cat": category}
-            if "variation" in histogram.axes.name:
-                selection["variation"] = "nominal"
-            total = total + histogram[selection].view(flow=False)["value"]
-        expected = expected + (total if keeps_negative else np.clip(total, 0.0, None))
-    expected = np.clip(expected, 0.0, None)
-
-    new_histograms = {sample: dict(datasets) for sample, datasets in histograms.items()}
-    for number, dataset in enumerate(sig_bkg_dict["data"]["data_obs"]):
-        sample = meta_dict[dataset]["sample"]
-        histogram = new_histograms[sample][dataset].copy()
-        view = histogram.view(flow=True)
-        index = histogram.axes["cat"].index(category)
-        view["value"][index] = 0.0
-        view["variance"][index] = 0.0
-        if number == 0:
-            in_range = slice(1, 1 + len(expected)) if histogram.axes[-1].traits.underflow else slice(0, len(expected))
-            view["value"][index, in_range] = expected
-            view["variance"][index, in_range] = expected
-        new_histograms[sample][dataset] = histogram
-    logger.info(f"BLINDED: data_obs of {category} is the placeholder ttbar + QCD + SM signal, integral {np.sum(expected):.3f}")
-    return new_histograms
+# def fill_placeholder_data(histograms, category, meta_dict):
+#     """Return a copy of `histograms` ({sample: {dataset: hist}}) in which the data of `category` is the sum of the
+#     backgrounds and the SM signal, as written in the card (negative bins clipped per process, as the Datacard does, except for the
+#     data-driven background whose negative bins are kept by split_negative_bins).
+#     This is NOT a fit-consistent Asimov dataset (no model scalings): fit with -t -1 / --run blind."""
+#     expected = 0.0
+#     processes = {p: sig_bkg_dict["signal"][p] for p in SM_SIGNAL_PROCESSES}
+#     processes.update(sig_bkg_dict["background"])
+#     for datasets in processes.values():
+#         keeps_negative = args.rate_params and args.split_negative_bins and "DATA" in datasets[0]
+#         total = 0.0
+#         for dataset in datasets:
+#             histogram = histograms[meta_dict[dataset]["sample"]][dataset]
+#             selection = {"cat": category}
+#             if "variation" in histogram.axes.name:
+#                 selection["variation"] = "nominal"
+#             total = total + histogram[selection].view(flow=False)["value"]
+#         expected = expected + (total if keeps_negative else np.clip(total, 0.0, None))
+#     expected = np.clip(expected, 0.0, None)
+# 
+#     new_histograms = {sample: dict(datasets) for sample, datasets in histograms.items()}
+#     for number, dataset in enumerate(sig_bkg_dict["data"]["data_obs"]):
+#         sample = meta_dict[dataset]["sample"]
+#         histogram = new_histograms[sample][dataset].copy()
+#         view = histogram.view(flow=True)
+#         index = histogram.axes["cat"].index(category)
+#         view["value"][index] = 0.0
+#         view["variance"][index] = 0.0
+#         if number == 0:
+#             in_range = slice(1, 1 + len(expected)) if histogram.axes[-1].traits.underflow else slice(0, len(expected))
+#             view["value"][index, in_range] = expected
+#             view["variance"][index, in_range] = expected
+#         new_histograms[sample][dataset] = histogram
+#     logger.info(f"BLINDED: data_obs of {category} is the placeholder ttbar + QCD + SM signal, integral {np.sum(expected):.3f}")
+#     return new_histograms
 
 
 def sideband_rate_names(kind, category):
@@ -1190,22 +1255,8 @@ if __name__ == "__main__":
         else:
             raise NameError(f"No combined coffea file found in {coffea_list}")
 
-    # -- Morphing weight of the data-driven background (config.json next to the coffea file) --
-    morph_mode = read_weight_mode(os.path.dirname(coffea_file) if coffea_file.endswith(".coffea") else coffea_file)
-    logger.info(f"Morphing weight of the data-driven background: bkg_morphing_weight_mode '{morph_mode}' of the input")
-    if args.require_template_weight and morph_mode != "template":
-        raise ValueError(
-            f"--require-template-weight: the input has bkg_morphing_weight_mode '{morph_mode}', the data-driven background must be "
-            f"filled with the template weight only (run the processing with bkg_morphing_weight_mode 'template', or pass "
-            f"--no-require-template-weight to build the datacards with the training weight)"
-        )
-    if morph_mode == "both":
-        logger.warning("The input has both weights: the histograms (so the datacards) are filled with the TRAINING weight")
-
     # -- Load Coffea file and config.json --
     coffea_file = load(coffea_file)
-    if args.blind:
-        blind_signal_region_data(coffea_file)
 
     # Data-driven backgrounds are listed with the plain data dataset names. Their reweighted copies
     # (created in create_new_region) carry the "_background" suffix, so point to those instead.
@@ -1334,8 +1385,19 @@ if __name__ == "__main__":
             bins_edges = None
             card_group = "combined" if args.sidebands else hist_cat
             mass_shape = kind == "SR" or (kind == "Csb" and value["fit_variable"] == "SubLeadingHiggsMass")
+            bkg_datasets = [d for datasets in sig_bkg_dict["background"].values() for d in datasets]
+            if kind == "SR" and args.flat_signal is not None:
+                flat_process = FLAT_SIGNAL_PROCESS_VBF if "vbf" in category else FLAT_SIGNAL_PROCESS_GGF
+                logger.info(f"Flat-signal rebinning for {region_name}: flat in {flat_process}")
+                sig_datasets = sig_bkg_dict["signal"][flat_process]
+                bins_edges = compute_flat_signal_edges(sob_hist, region_name, sig_datasets, bkg_datasets, meta_dict,
+                                                       args.flat_signal, max_rel_unc=args.max_bkg_unc,
+                                                       min_yield=args.min_bkg_yield)
+                os.makedirs(f"{args.output}/{card_group}", exist_ok=True)
+                with open(f"{args.output}/{card_group}/flat_signal_edges_{region_name}.json", "w") as f:
+                    json.dump({"edges": bins_edges.tolist(), "flat_signal": args.flat_signal, "process": flat_process}, f, indent=2)
+                sob_hist = rebin_hist(bins_edges, sob_hist)
             if mass_shape and (args.max_bkg_unc is not None or args.min_bkg_yield is not None):
-                bkg_datasets = [d for datasets in sig_bkg_dict["background"].values() for d in datasets]
                 bins_edges = compute_min_stat_edges(sob_hist, region_name, bkg_datasets, meta_dict,
                                                     max_rel_unc=args.max_bkg_unc, min_yield=args.min_bkg_yield)
                 os.makedirs(f"{args.output}/{card_group}", exist_ok=True)
@@ -1344,8 +1406,6 @@ if __name__ == "__main__":
                                "min_bkg_yield": args.min_bkg_yield}, f, indent=2)
                 sob_hist = rebin_hist(bins_edges, sob_hist)
             sob_hist, theory_shapes = add_theory_acceptance_variations(sob_hist, signal_processes_by_production, meta_dict)
-            if args.blind and kind == "SR":
-                sob_hist = fill_placeholder_data(sob_hist, region_name, meta_dict)
 
             systematics_list = []
             card_year = meta_dict[sig_bkg_dict["data"]["data_obs"][0]]["year"]
@@ -1424,13 +1484,6 @@ if __name__ == "__main__":
             data_driven_processes = [k for k, v in sig_bkg_dict["background"].items() if "DATA" in v[0]]
             analysis_tag = "boosted" if args.boosted else "resolved"
             qcd_has_rate_param = args.rate_params and not (kind == "TTsb" and args.qcd_ttsb == "lnN")
-            if not qcd_has_rate_param and norm_rel_unc is not None:
-                # Without a free rateParam the normalisation factor from C / A_postW and its stat. uncertainty are used
-                # (no factor, hence no uncertainty, with --no-qcd-norm)
-                norm_stat_name = f"CMS_bbbb_{analysis_tag}_QCD_norm_stat"
-                if args.separate_normalisation:
-                    norm_stat_name += f"_{region_name}"
-                systematics_list.append(SystematicUncertainty(name=norm_stat_name, datacard_name=norm_stat_name, typ="lnN", processes=data_driven_processes, value=round(1 + norm_rel_unc, 4), years=[card_year]))
             if kind == "TTsb" and args.qcd_ttsb == "lnN":
                 # QCD under the ttbar peak: ABCD prediction with its own normalisation uncertainty
                 ttsb_name = f"CMS_bbbb_{analysis_tag}_QCD_ttsb_norm_{category}"

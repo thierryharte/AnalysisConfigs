@@ -22,6 +22,7 @@ import csv
 import ctypes
 import os
 import re
+import shutil
 
 import ROOT
 
@@ -52,6 +53,7 @@ def parse_args():
                         "uncertainties, i.e. bin-to-bin correlations are ignored.")
     p.add_argument("--label", default="Sidebands", help="region label drawn on the plots")
     p.add_argument("--logy", action="store_true")
+    p.add_argument("--datacard", help="Datacard to fill with updated rates. Backup is being saved before.")
     return p.parse_args()
 
 
@@ -315,18 +317,28 @@ def print_table(bins, data, pre, post, outdir):
         w.writerows(rows)
 
 
-def print_fit_params(path):
+def get_fit_rate_params(path):
     fd = ROOT.TFile.Open(path)
     fr = fd.Get("fit_b") if fd else None
     if not fr:
         print(f"\n[warn] no fit_b in {path}")
-        return
-    print(f"\nfit_b: status {fr.status()}, covQual {fr.covQual()}")
-    print("\nFree normalisations (rateParams etc., not Gaussian-constrained):")
+        return {}, None
+    rates = {}
     for p in fr.floatParsFinal():
         n = p.GetName()
         if n.startswith("rate"):
-            print(f"  {n:<40} {p.getVal():8.3f} +/- {p.getError():.3f}   ({(p.getVal() - 1) / p.getError():+.1f} sigma from 1)")
+            rates[n] = (p.getVal(), p.getError())
+    return rates, fr
+
+
+def print_fit_params(fr, rates):
+    if not fr:
+        return
+    print(f"\nfit_b: status {fr.status()}, covQual {fr.covQual()}")
+    print("\nFree normalisations (rateParams etc., not Gaussian-constrained):")
+    for n, (val, err) in rates.items():
+        pull = (val - 1) / err if err > 0 else float("nan")
+        print(f"  {n:<40} {val:8.3f} +/- {err:.3f}   ({pull:+.1f} sigma from 1)")
     print("\nConstrained nuisances pulled by more than 1 sigma (excl. MC-stat):")
     any_pull = False
     for p in fr.floatParsFinal():
@@ -338,6 +350,38 @@ def print_fit_params(path):
             any_pull = True
     if not any_pull:
         print("  none")
+
+def update_datacard(datacard_path, rates):
+    if not os.path.isfile(datacard_path):
+        raise SystemExit(f"Datacard not found: {datacard_path}")
+    bkp_path = datacard_path + ".bkp"
+    if not os.path.exists(bkp_path):
+        shutil.copy2(datacard_path, bkp_path)
+        print(f"\nBacked up original datacard to {bkp_path}")
+    else:
+        print(f"\nBackup already exists. Will load from {bkp_path} (original format) and no new backup is made")
+
+    with open(bkp_path, "r") as fh:
+        lines = fh.readlines()
+
+    rate_re = re.compile(r"^(\S+\s+rateParam\s+\S+\s+\S+\s+)(\S+)(\s+.*)$")
+    updated_lines = []
+    replaced_count = 0
+    
+    for line in lines:
+        m = rate_re.match(line)
+        if m:
+            param_name = line.split()[0]
+            if param_name in rates:
+                postfit_val = rates[param_name][0]
+                line = f"{m.group(1)}{postfit_val:.6g}{m.group(3)}\n"
+                replaced_count += 1
+        updated_lines.append(line)
+    
+    with open(datacard_path, "w") as fh:
+        fh.writelines(updated_lines)
+
+    print(f"Updated {replaced_count} rateParams in {datacard_path}")
 
 
 def main():
@@ -362,7 +406,10 @@ def main():
     print_table(bins, data, pre, post, args.outdir)
 
     if args.fitdiag:
-        print_fit_params(args.fitdiag)
+        rates, fr = get_fit_rate_params(args.fitdiag)
+        print_fit_params(fr, rates)
+        if args.datacard:
+            update_datacard(args.datacard, rates)
     print(f"\nPlots and CSV written to {args.outdir}/")
 
 
