@@ -391,8 +391,8 @@ cfg = Configurator(
         },
         "bysample": {},
     },
-    # calibrators=[JetsCalibrator],
-    calibrators=default_calibrators_sequence + [JetsSoftdropMassFieldCalibrator],
+    calibrators=[JetsCalibrator, JetsSoftdropMassFieldCalibrator],
+    # calibrators=default_calibrators_sequence + [JetsSoftdropMassFieldCalibrator],
     variations={
         "weights": {
             "common": {

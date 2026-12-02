@@ -304,7 +304,7 @@ def txbb_wp_bins(region_setting, txbb_cdf_max_wp=0):
     return bins
 
 
-def define_single_category(category_name, wide_cr=False, ggf_vbf_threshold=False, full_sideband=False, region_setting="40GeV", optimised_cuts=False, score_suffix="", cut_sub_above_lead=False, txbb_cdf_max_wp=0, ef_bothhiggs_cut=True):
+def define_single_category(category_name, wide_cr=False, ggf_vbf_threshold=False, full_sideband=False, region_setting="40GeV", optimised_cuts=False, score_suffix="", cut_sub_above_lead=False, txbb_cdf_max_wp=0, ef_bothhiggs_cut=True, no_dnn_ggf_cat_cut=False):
     """
     Define a single category for the analysis.
 
@@ -319,6 +319,7 @@ def define_single_category(category_name, wide_cr=False, ggf_vbf_threshold=False
     `txbb_cdf_max_wp`: the working-point indices above it are merged into it, the merged top bin is (WP, 1.0].
     `score_suffix` selects the DNN/BDT scores used for the boosted categories (e.g. "_qcdsb" or "_ttsb" for the
     scores evaluated with shifted Higgs masses in the fit sidebands, see `VBFHH4bProcessor.eval_sideband_scores`).
+    `no_dnn_ggf_cat_cut`: the boosted categories use the DNN scores even without `optimised_cuts` (needed by cat95/80/65/09vbf).
     """
     cut_list = []
     # number of b jets
@@ -370,23 +371,23 @@ def define_single_category(category_name, wide_cr=False, ggf_vbf_threshold=False
             cut_list.append(cuts.hh4b_boosted_TXbb_bin(TXBB_WP_EDGES[wp_bin], wp_high, txbb_cdf_max_wp=txbb_cdf_max_wp))
         # The signal categories cut on the rescaled subleading TXbb (nominal in C, D, rescaled in A, B), see the docstring.
         if "cat1" in category_name:
-            cut_list.append(cuts.hh4b_boosted_category_1(region_setting=region_setting, optimised_cuts=optimised_cuts, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
+            cut_list.append(cuts.hh4b_boosted_category_1(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
         elif "catvbf" in category_name:
-            cut_list.append(cuts.hh4b_boosted_category_vbf(region_setting=region_setting, optimised_cuts=optimised_cuts, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
+            cut_list.append(cuts.hh4b_boosted_category_vbf(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
         elif "cat2" in category_name:
-            cut_list.append(cuts.hh4b_boosted_category_2(region_setting=region_setting, optimised_cuts=optimised_cuts, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
+            cut_list.append(cuts.hh4b_boosted_category_2(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
         elif "cat3" in category_name:
-            cut_list.append(cuts.hh4b_boosted_category_3(region_setting=region_setting, optimised_cuts=optimised_cuts, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
+            cut_list.append(cuts.hh4b_boosted_category_3(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
         elif "catqcd" in category_name:
-            cut_list.append(cuts.hh4b_boosted_background(region_setting=region_setting, optimised_cuts=optimised_cuts, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
+            cut_list.append(cuts.hh4b_boosted_background(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
         if "cat95" in category_name:
-            cut_list.append(cuts.hh4b_boosted_category_95(region_setting=region_setting, optimised_cuts=optimised_cuts, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
+            cut_list.append(cuts.hh4b_boosted_category_95(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
         if "cat80" in category_name:
-            cut_list.append(cuts.hh4b_boosted_category_80(region_setting=region_setting, optimised_cuts=optimised_cuts, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
+            cut_list.append(cuts.hh4b_boosted_category_80(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
         if "cat65" in category_name:
-            cut_list.append(cuts.hh4b_boosted_category_65(region_setting=region_setting, optimised_cuts=optimised_cuts, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
+            cut_list.append(cuts.hh4b_boosted_category_65(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
         if "cat09vbf" in category_name:
-            cut_list.append(cuts.hh4b_boosted_category_09vbf(region_setting=region_setting, optimised_cuts=optimised_cuts, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
+            cut_list.append(cuts.hh4b_boosted_category_09vbf(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
 
     # mass cuts
     elif "VR1" not in category_name:
@@ -473,10 +474,11 @@ def define_categories(
             raise ValueError(f"Unknown bkg_morphing_direction '{morphing_direction}', expected 'btag' or 'mass'")
         # All ABCD regions must share the same region definition, otherwise the regions are inconsistent
         region_kwargs = dict(full_sideband=full_sideband, region_setting=region_setting, optimised_cuts=optimised_cuts,
-                             cut_sub_above_lead=cut_sub_above_lead, txbb_cdf_max_wp=txbb_cdf_max_wp, ef_bothhiggs_cut=ef_bothhiggs_cut)
+                             cut_sub_above_lead=cut_sub_above_lead, txbb_cdf_max_wp=txbb_cdf_max_wp, ef_bothhiggs_cut=ef_bothhiggs_cut,
+                             no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut)
         # The signal categories cut on the DNN scores (optimised cuts) or, without optimised cuts, on the BDT scores.
         # If neither is available, only the ABCD regions are defined.
-        signal_categories = bool(optimised_cuts) or bool(bdt_model)
+        signal_categories = bool(optimised_cuts) or bool(bdt_model) or no_dnn_ggf_cat_cut
         if signal_categories and not no_dnn_ggf_cat_cut:
             # The CDF-rescaled TXbb (txbb_cdf_wps) only exists as a working-point index: the category cuts must be working points
             # (the `no_dnn_ggf_cat_cut` categories cut on the working points 0.65, 0.8, 0.95 by construction)

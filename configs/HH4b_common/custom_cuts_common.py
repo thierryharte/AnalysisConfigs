@@ -343,7 +343,7 @@ def check_boosted_category_txbb_cuts(region_setting, optimised_cuts, txbb_cdf_ma
             raise ValueError(f"Parameter {name}={value}: {e}") from None
 
 
-def _category_params(region_setting, optimised_cuts, score_suffix="", txbb_cdf_max_wp=0):
+def _category_params(region_setting, optimised_cuts, no_dnn_ggf_cat_cut, score_suffix="", txbb_cdf_max_wp=0):
     """Parameters of the boosted categories.
 
     `score_suffix` selects the DNN/BDT scores evaluated with shifted Higgs masses (e.g. "_qcdsb", "_ttsb"),
@@ -351,8 +351,9 @@ def _category_params(region_setting, optimised_cuts, score_suffix="", txbb_cdf_m
     The TXbb cuts read the rescaled subleading TXbb, whatever the rescaling (see `_SubleadingTXbb`); `txbb_cdf_max_wp` is
     only needed to refuse cuts on merged working points.
     """
-    if optimised_cuts:
-        cuts = dict(optimised_cuts)
+    if optimised_cuts or no_dnn_ggf_cat_cut:
+        # with only `no_dnn_ggf_cat_cut` there are no cut values: cat95/80/65/09vbf only need the DNN score names
+        cuts = dict(optimised_cuts) if optimised_cuts else {}
         cuts["score_ggf"] = "sig_bkg_dnn_score_ggFvsBKG"
         cuts["score_vbf"] = "sig_bkg_dnn_score_VBFvsBKG"
     else:
@@ -366,10 +367,10 @@ def _category_params(region_setting, optimised_cuts, score_suffix="", txbb_cdf_m
 
 
 def _boosted_category(name, function):
-    def make(region_setting="50GeV", optimised_cuts=False, score_suffix="", txbb_cdf_max_wp=0):
+    def make(region_setting="50GeV", optimised_cuts=False, no_dnn_ggf_cat_cut=False, score_suffix="", txbb_cdf_max_wp=0):
         return Cut(
             name=name + score_suffix,
-            params=_category_params(region_setting, optimised_cuts, score_suffix, txbb_cdf_max_wp),
+            params=_category_params(region_setting, optimised_cuts, no_dnn_ggf_cat_cut, score_suffix, txbb_cdf_max_wp),
             function=function,
         )
     make.__name__ = name
