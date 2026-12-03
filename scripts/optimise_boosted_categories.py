@@ -31,6 +31,23 @@ The ggF and VBF figures of merit are combined as F_ggF^(1-w) * F_VBF^w (w = --vb
 
 The cuts are optimised by coordinate descent over parameter pairs on a grid. The events are binned once
 on the grid edges, so each evaluation is only a sum over bins.
+
+--dnn-fit: DNN fit with a single ggF category (config option boosted_single_ggf_cat), instead of the cuts above:
+    catdnnvbf : D_VBF > vbf_cut (optionally mjj > --vbf-mjj-min, deta > --vbf-deta-min) -> fit variable D_VBF in (vbf_cut, 1]
+    catdnnggf : everything else                                                  -> fit variable D_ggF in [0, 1]
+The VBF cut is scanned (--vbf-cut-grid) and for every value the bin edges of both categories are found by dynamic
+programming (the algorithm of optimise_binning.py score): edges are allowed every --edge-step on the fine grid
+--fine-step (the 1000-bin histograms of the workflow), a bin is allowed if its total background is >= --min-yield and its
+relative statistical uncertainty sqrt(sum w^2) / sum w <= --max-unc (the rule of build_datacards.py -mu -my). The edges maximise
+    sum over bins of ( Z_excl^2(mu s, b, var) - lambda ),   lambda = epsilon x 1.96^2,
+with mu the expected limit of the signal of the category (VBF in catdnnvbf, ggF in catdnnggf) at the finest allowed binning.
+F = limit_ggF^(1-w) x limit_VBF^w (w = --vbf-weight; 0.5: sqrt(ggF x VBF)), both limits from both categories.
+The same templates choose and score the edges, so the limits are optimistic: with Poisson(1) bootstrap copies of all events
+the inflation limit(edges on the original) / limit(edges on the copy) - 1 is estimated and the corrected limit is
+limit x (1 + mean inflation). Cut scan: at --scan-epsilon, corrected with --scan-bootstrap copies. At the chosen cut: scan of
+--epsilons with --bootstrap copies, chosen = the largest epsilon whose corrected F is within --tolerance of the best one.
+Output: dnn_fit_binning.json ({"vbf_cut", "edges": {catdnnvbf, catdnnggf}, ...}, to be given to the config option
+boosted_dnn_fit_binning), dnn_fit_cut_scan.png, dnn_fit_epsilon_scan.png, dnn_fit_templates.png.
 """
 import argparse
 import json
@@ -40,14 +57,6 @@ import os
 import numpy as np
 
 from utils_configs.plot.get_columns_from_files import get_columns_from_files
-from utils_configs.plot.morphing_weight import (
-    HELP as MORPH_WEIGHT_HELP,
-    MORPH_WEIGHT_CHOICES,
-    TEMPLATE_COLUMN,
-    apply_morph_weight,
-    read_weight_mode,
-    resolve_morph_weight,
-)
 from utils_configs.plot.weighted_quantile import weighted_quantile
 
 
@@ -103,7 +112,6 @@ parser.add_argument("--holdout", action="store_true", default=False, help="Optim
 parser.add_argument("--cache", type=str, default=None, help="npz file with the loaded events: read if it exists, else written after loading (delete it when the inputs change)")
 parser.add_argument("--region-setting", choices=["40GeV", "50GeV"], default="50GeV", help="Region setting for the BDT baseline cuts")
 parser.add_argument("--signal-region", type=str, default="boosted_signal_region_D")
-parser.add_argument("--morph-weight", type=str, choices=MORPH_WEIGHT_CHOICES, default="auto", help=MORPH_WEIGHT_HELP)
 parser.add_argument("--qcd-region", type=str, default="boosted_control_region_B_postW")
 parser.add_argument("--norm-num-region", type=str, default="boosted_signal_sideband_region_C")
 parser.add_argument("--norm-denom-region", type=str, default="boosted_control_sideband_region_A_postW")
@@ -117,7 +125,43 @@ parser.add_argument("--profile-2d", action="store_true", default=False,
                     help="2D map of the figure of merit in (txbb_c1, txbb_c2a) with txbb_vbf at the optimum and the score cuts re-optimised per cell")
 parser.add_argument("--profile-txbb-grid", type=float, nargs=3, default=[0.65, 0.995, 0.005], help="TXbb grid of the 1D profiles: start stop step")
 parser.add_argument("--profile-2d-step", type=float, default=0.01, help="TXbb step of the 2D map")
+dnn_fit = parser.add_argument_group("DNN fit with a single ggF category (--dnn-fit)")
+dnn_fit.add_argument("--dnn-fit", action="store_true", default=False,
+                     help="Optimise the VBF score cut of catdnnvbf / catdnnggf and the bin edges of the score fit (see the docstring) "
+                          "instead of the category cuts")
+dnn_fit.add_argument("--vbf-cut-grid", type=float, nargs=3, default=[0.5, 0.99, 0.01], metavar=("START", "STOP", "STEP"),
+                     help="VBF score cuts to scan (rounded to the fine grid)")
+dnn_fit.add_argument("--vbf-cut-values", type=float, nargs="+", default=None, help="Explicit VBF score cuts (overrides --vbf-cut-grid)")
+dnn_fit.add_argument("--vbf-mjj-min", type=float, default=None,
+                     help="Optional mjj cut of catdnnvbf (config: boosted_vbf_mjj_min). Default: none, only the DNN score")
+dnn_fit.add_argument("--vbf-deta-min", type=float, default=None,
+                     help="Optional deta cut of catdnnvbf (config: boosted_vbf_deta_min). Default: none, only the DNN score")
+dnn_fit.add_argument("--fine-step", type=float, default=0.001,
+                     help="Width of the fine score bins: the binning of the fine histograms (1000 bins in [0, 1]), the edges lie on it")
+dnn_fit.add_argument("--edge-step", type=float, default=0.005, help="Spacing of the candidate edges (also the minimum bin width)")
+dnn_fit.add_argument("--max-unc", type=float, default=0.3, help="Largest relative background statistical uncertainty of a bin")
+dnn_fit.add_argument("--min-yield", type=float, default=1.0, help="Smallest total background yield of a bin")
+dnn_fit.add_argument("--epsilons", type=float, nargs="+", default=[0.02, 0.01, 0.005, 0.003, 0.002, 0.001, 0.0005, 0.0002, 0.0001],
+                     help="Penalties per bin, as a fraction of the total score 1.96^2, scanned at the chosen VBF cut")
+dnn_fit.add_argument("--scan-epsilon", type=float, default=0.002, help="Penalty per bin used in the scan of the VBF cut")
+dnn_fit.add_argument("--scan-bootstrap", type=int, default=20,
+                     help="Bootstrap copies per VBF cut in the cut scan (0: apparent limits only, optimistic)")
+dnn_fit.add_argument("--bootstrap", type=int, default=200, help="Bootstrap copies of the epsilon scan at the chosen VBF cut")
+dnn_fit.add_argument("--tolerance", type=float, default=0.01, help="Chosen epsilon: the largest one within this of the best corrected F")
+dnn_fit.add_argument("--seed", type=int, default=1)
+dnn_fit.add_argument("--equal-bins", type=int, default=20, help="Number of equal bins of the reference binnings")
 args = parser.parse_args()
+if args.dnn_fit:
+    if args.discriminant == "bdt":
+        parser.error("--dnn-fit fits the DNN scores: use --discriminant ratio (VBFvsBKG, ggFvsBKG)")
+    n_fine_check = 1.0 / args.fine_step
+    if abs(n_fine_check - round(n_fine_check)) > 1e-6:
+        parser.error("--fine-step must divide 1")
+    ratio = args.edge_step / args.fine_step
+    if ratio < 1 - 1e-9 or abs(ratio - round(ratio)) > 1e-6:
+        parser.error("--edge-step must be a multiple of --fine-step")
+    if args.bootstrap < 2:
+        parser.error("--bootstrap must be at least 2")
 TXBB_WPS = [0.8, 0.95, 0.975, 0.99]
 # TXbb cut value meaning "no cut": below the range of the (morphed) TXbb score, so `txbb > NO_TXBB_CUT` always holds
 NO_TXBB_CUT = -1.0
@@ -155,13 +199,12 @@ SCORE_COLUMNS = {
 
 
 # ======================= Loading =======================
-def load_group(files, categories, columns, optional=()):
-    """Load the columns of a group of datasets, merged over the datasets: {category: {column: array}}.
-    The `optional` columns are loaded where they exist (e.g. only the *_postW categories have the template weight)."""
+def load_group(files, categories, columns):
+    """Load the columns of a group of datasets, merged over the datasets: {category: {column: array}}."""
     if not files:
         return {}
     cat_col, _ = get_columns_from_files(
-        files, "nominal", lambda c: c in columns or c in optional, category_filter=lambda c: c in categories,
+        files, "nominal", lambda c: c in columns, category_filter=lambda c: c in categories,
     )
     for category in categories:
         if category not in cat_col:
@@ -183,6 +226,7 @@ def get_discriminants(cols):
 
 
 TXBB_WP_EDGES = [0.65, 0.8, 0.95, 0.975, 0.99, 1.0]
+MJJ_COLUMN, DETA_COLUMN = "events_mjjJetGoodVBFGood", "events_detaJetGoodVBFGood"
 
 
 def wp_index_to_txbb(index):
@@ -207,7 +251,11 @@ def build_process(cols, txbb_column, scale=1.0, wp_index=False):
         "m": np.asarray(cols[args.mass_column], dtype=np.float64),
         "w": np.asarray(cols["weight"], dtype=np.float64) * scale,
         "event": np.asarray(cols["events_event"]),
-    }
+    } | ({
+        # VBF jet pair of catdnnvbf (filled with -999 without a pair)
+        "mjj": np.asarray(cols[MJJ_COLUMN], dtype=np.float64),
+        "deta": np.asarray(cols[DETA_COLUMN], dtype=np.float64),
+    } if args.dnn_fit else {})
 
 
 def load_processes():
@@ -227,28 +275,24 @@ def load_processes():
     qcd_txbb_column = "HiggsSubLeading_btagBBTXbb_rescaled_wp" if args.txbb_cdf else "HiggsSubLeading_btagBBTXbb_morph"
     if args.txbb_cdf:
         columns.append(qcd_txbb_column)
+    if args.dnn_fit:
+        columns += [MJJ_COLUMN, DETA_COLUMN]
     processes = {}
     for name in ["ggF", "VBF", "TT"]:
         cat_col = load_group(groups[name], [args.signal_region], columns)
         if cat_col:
             processes[name] = build_process(cat_col[args.signal_region], "HiggsSubLeading_btagBBTXbb")
 
-    # QCD: data-driven from the reweighted B region, normalised with (C - ttbar MC in C) / A_postW
-    # Morphing weight of the reweighted data (A_postW and B_postW): the one of the run, or the template weight of a "both" run
-    morph_mode = read_weight_mode(args.input_data)
-    morph_weight = resolve_morph_weight(args.morph_weight, morph_mode)
-    logger.info(f"Morphing weight: {morph_weight} (run bkg_morphing_weight_mode: {morph_mode})")
-    optional = [TEMPLATE_COLUMN] if morph_weight == "template" and morph_mode == "both" else []
-    norm = load_group(groups["DATA"], [args.norm_num_region, args.norm_denom_region], ["weight"], optional)
-    apply_morph_weight(norm, morph_weight, morph_mode)
+    # QCD: data-driven from the reweighted B region, normalised with (C - ttbar MC in C) / A_postW.
+    # The `weight` of the *_postW categories is the morphing weight of the run.
+    norm = load_group(groups["DATA"], [args.norm_num_region, args.norm_denom_region], ["weight"])
     sum_num, sum_denom = norm[args.norm_num_region]["weight"].sum(), norm[args.norm_denom_region]["weight"].sum()
     norm_tt = load_group(groups["TT"], [args.norm_num_region], ["weight"])
     sum_tt = norm_tt[args.norm_num_region]["weight"].sum() if norm_tt else 0.0
     norm_factor = (sum_num - sum_tt) / sum_denom
     logger.info(f"QCD normalisation ({args.norm_num_region} - TT) / {args.norm_denom_region} = "
                 f"({sum_num:.1f} - {sum_tt:.1f}) / {sum_denom:.1f} = {norm_factor:.5f}")
-    cat_col = load_group(groups["DATA"], [args.qcd_region], columns, optional)
-    apply_morph_weight(cat_col, morph_weight, morph_mode)
+    cat_col = load_group(groups["DATA"], [args.qcd_region], columns)
     # In the control region the TXbb is morphed into the signal region range (as in the category cuts): linearly, or
     # with --txbb-cdf as the rescaled working-point index (the WP index and the nominal TXbb give the same cuts in the SR)
     processes["QCD"] = build_process(cat_col[args.qcd_region], qcd_txbb_column, scale=norm_factor, wp_index=args.txbb_cdf)
@@ -940,9 +984,429 @@ def report(title, processes, cuts, mass_edges):
     return {"F": combined, "F_ggF": fom_ggf, "F_VBF": fom_vbf, "passes_requirements": passes, "cuts": cuts, "yields": table}
 
 
+# ======================= DNN fit: VBF cut and score binning (--dnn-fit) =======================
+DNN_FIT_CATEGORIES = ("catdnnvbf", "catdnnggf")
+DNN_FIT_PRIMARY = {"catdnnvbf": "VBF", "catdnnggf": "ggF"}
+DNN_FIT_SCORE = {"catdnnvbf": "sig_bkg_dnn_score_VBFvsBKG", "catdnnggf": "sig_bkg_dnn_score_ggFvsBKG"}
+DNN_FIT_KEYS = ("ggF", "VBF", "F")
+
+
+def combine_limits(ggf, vbf):
+    return ggf ** (1 - args.vbf_weight) * vbf ** args.vbf_weight
+
+
+def rebin_fine(h, edges):
+    return np.add.reduceat(h, np.asarray(edges[:-1]))
+
+
+def dnn_fit_limits(templates, binning):
+    """{ggF, VBF, F}: expected limits of the fine templates with the edges `binning` = {category: [fine-bin indices]},
+    each signal from both categories."""
+    out = {}
+    for signal in ("ggF", "VBF"):
+        s, b, var = (np.concatenate([rebin_fine(templates[c][k], binning[c]) for c in templates]) for k in (signal, "b", "var"))
+        out[signal] = expected_limit(s, b, var)
+    out["F"] = float(combine_limits(out["ggF"], out["VBF"]))
+    return out
+
+
+class DnnFitSetup:
+    """Events of the two categories on the fine score grid, for one VBF cut (an index of the fine grid)."""
+
+    def __init__(self, processes, cut_index):
+        self.n_fine = int(round(1.0 / args.fine_step))
+        self.cut_index = int(cut_index)
+        self.cut = round(self.cut_index * args.fine_step, 6)
+        edge_stride = int(round(args.edge_step / args.fine_step))
+        # candidate edges (fine-bin indices): every edge_stride from the lower end of the category, plus the upper end
+        self.grid = {}
+        for c, low in (("catdnnvbf", self.cut_index), ("catdnnggf", 0)):
+            grid = np.arange(low, self.n_fine, edge_stride)
+            self.grid[c] = np.append(grid, self.n_fine)
+        self.events = {c: {} for c in DNN_FIT_CATEGORIES}
+        for name, proc in processes.items():
+            vbf = proc["v"] > self.cut
+            if args.vbf_mjj_min is not None:
+                vbf = vbf & (proc["mjj"] > args.vbf_mjj_min)
+            if args.vbf_deta_min is not None:
+                vbf = vbf & (proc["deta"] > args.vbf_deta_min)
+            for c, mask, score in (("catdnnvbf", vbf, proc["v"]), ("catdnnggf", ~vbf, proc["g"])):
+                index = np.clip(np.floor(score[mask] / args.fine_step + 1e-9).astype(np.int64), 0, self.n_fine - 1)
+                if c == "catdnnvbf":
+                    index = np.maximum(index, self.cut_index)
+                self.events[c][name] = (index, proc["w"][mask])
+
+    def templates(self, rng=None):
+        """Fine templates per category; with `rng` a bootstrap copy (Poisson(1) multiplicity per event)."""
+        out = {}
+        for c, procs in self.events.items():
+            t = {"b": np.zeros(self.n_fine), "var": np.zeros(self.n_fine), "ggF": np.zeros(self.n_fine), "VBF": np.zeros(self.n_fine)}
+            for name, (index, w) in procs.items():
+                n = np.ones(len(w)) if rng is None else rng.poisson(1.0, len(w))
+                h = np.bincount(index, weights=n * w, minlength=self.n_fine)
+                if name in ("ggF", "VBF"):
+                    t[name] = h
+                else:
+                    t["b"] = t["b"] + h
+                    t["var"] = t["var"] + np.bincount(index, weights=n * w * w, minlength=self.n_fine)
+            out[c] = t
+        return out
+
+    def physical_edges(self, binning):
+        return {c: [round(i * args.fine_step, 6) for i in e] for c, e in binning.items()}
+
+    def references(self, templates):
+        """equal: --equal-bins equal bins over the range of each category; rule: the same merged from low to high score until
+        the bin rule holds (the remainder goes into the last bin)."""
+        nb = args.equal_bins
+        equal, rule = {}, {}
+        for c in DNN_FIT_CATEGORIES:
+            low = self.grid[c][0]
+            edges = sorted({int(round(low + i * (self.n_fine - low) / nb)) for i in range(nb + 1)})
+            equal[c] = edges
+            merged, start = [edges[0]], edges[0]
+            t = templates[c]
+            for e in edges[1:]:
+                b, var = t["b"][start:e].sum(), t["var"][start:e].sum()
+                if bin_allowed(b, var):
+                    merged.append(e)
+                    start = e
+            if merged[-1] != edges[-1]:
+                if len(merged) > 1:
+                    merged[-1] = edges[-1]
+                else:
+                    merged.append(edges[-1])
+            rule[c] = merged
+        return {("equal", None): equal, ("rule", None): rule}
+
+
+def bin_allowed(b, var):
+    with np.errstate(invalid="ignore"):
+        return (b > 0) & (b >= args.min_yield) & (np.sqrt(np.clip(var, 0, None)) <= args.max_unc * b)
+
+
+def dynamic_programming(gain, penalty):
+    """Path of grid indices 0 .. n-1 maximising sum(gain[i, j] - penalty) over its bins; None if no allowed path exists.
+    gain[i, j] is the score of one bin from grid edge i to grid edge j, -inf if the bin is not allowed."""
+    n = len(gain)
+    best = np.full(n, -np.inf)
+    best[0] = 0.0
+    previous = np.zeros(n, dtype=int)
+    for j in range(1, n):
+        total = best[:j] + gain[:j, j] - penalty
+        previous[j] = np.argmax(total)
+        best[j] = total[previous[j]]
+    if not np.isfinite(best[-1]):
+        return None
+    path = [n - 1]
+    while path[-1] > 0:
+        path.append(int(previous[path[-1]]))
+    return path[::-1]
+
+
+class BinningSearch:
+    """Edge search of the DNN fit on one set of templates (the original or a bootstrap copy)."""
+
+    def __init__(self, templates, setup):
+        self.templates, self.setup = templates, setup
+        self.interval = {c: {k: self._intervals(templates[c][k], c) for k in ("ggF", "VBF", "b", "var")} for c in DNN_FIT_CATEGORIES}
+        self.allowed = {}
+        for c in DNN_FIT_CATEGORIES:
+            x = self.interval[c]
+            upper = np.triu(np.ones(x["b"].shape, dtype=bool), 1)
+            self.allowed[c] = upper & bin_allowed(x["b"], x["var"])
+        self.mu = self._reference_mu()
+        self.scores = {c: self._score(c, self.mu) for c in DNN_FIT_CATEGORIES}
+
+    def _intervals(self, h, c):
+        """x[i, j] = content between candidate edges i and j."""
+        cumulative = np.concatenate([[0.0], np.cumsum(h)])[self.setup.grid[c]]
+        return cumulative[None, :] - cumulative[:, None]
+
+    def _score(self, c, mu):
+        x, signal = self.interval[c], DNN_FIT_PRIMARY[c]
+        return z_exclusion(mu[signal] * x[signal], x["b"], x["var"])
+
+    def _best(self, score, c, penalty):
+        """Edges of one category (fine-bin indices); one bin if no allowed path exists."""
+        grid = self.setup.grid[c]
+        path = dynamic_programming(np.where(self.allowed[c], score, -np.inf), penalty)
+        return [int(grid[0]), int(grid[-1])] if path is None else [int(grid[i]) for i in path]
+
+    def _reference_mu(self):
+        """Expected limits with the finest allowed binning (penalty 0), iterating the signal strength of the scores."""
+        binning = {c: [int(self.setup.grid[c][0]), int(self.setup.grid[c][-1])] for c in DNN_FIT_CATEGORIES}
+        mu = dnn_fit_limits(self.templates, binning)
+        for _ in range(8):
+            if not all(np.isfinite(mu[k]) for k in ("ggF", "VBF")):
+                break
+            new = {c: self._best(self._score(c, mu), c, 0.0) for c in DNN_FIT_CATEGORIES}
+            if new == binning:
+                break
+            binning, mu = new, dnn_fit_limits(self.templates, new)
+        return mu
+
+    def binning(self, epsilon):
+        return {c: self._best(self.scores[c], c, epsilon * Z_CL**2) for c in DNN_FIT_CATEGORIES}
+
+    def all_binnings(self, epsilons, references=True):
+        out = self.setup.references(self.templates) if references else {}
+        for epsilon in epsilons:
+            out[("dp", epsilon)] = self.binning(epsilon)
+        return out
+
+
+def dnn_fit_bootstrap(setup, original, epsilons, n_copies, rng, references=True):
+    """{method: {"inflation": array (n, 3) of DNN_FIT_KEYS, "binnings": [binning of each copy]}}"""
+    out = {}
+    for i in range(n_copies):
+        copy = setup.templates(rng)
+        for method, binning in BinningSearch(copy, setup).all_binnings(epsilons, references).items():
+            apparent, test = dnn_fit_limits(copy, binning), dnn_fit_limits(original, binning)
+            record = out.setdefault(method, {"inflation": [], "binnings": []})
+            record["inflation"].append([test[k] / apparent[k] - 1 for k in DNN_FIT_KEYS])
+            record["binnings"].append(binning)
+        if n_copies >= 20 and (i + 1) % 20 == 0:
+            logger.info(f"  bootstrap {i + 1}/{n_copies}")
+    for record in out.values():
+        record["inflation"] = np.array(record["inflation"])
+    return out
+
+
+def dnn_fit_summary(method, binning, templates, setup, boot):
+    apparent = dnn_fit_limits(templates, binning)
+    row = {"method": method[0], "epsilon": method[1], "grid_edges": binning, "edges": setup.physical_edges(binning),
+           "n_bins": {c: len(e) - 1 for c, e in binning.items()}, "apparent": apparent}
+    if boot and method in boot:
+        inflation = boot[method]["inflation"]
+        finite = np.all(np.isfinite(inflation), axis=1)
+        if finite.sum() >= 2:
+            mean = inflation[finite].mean(axis=0)
+            error = inflation[finite].std(axis=0, ddof=1) / np.sqrt(finite.sum())
+        else:
+            mean, error = np.full(3, np.nan), np.full(3, np.nan)
+        row["inflation"] = dict(zip(DNN_FIT_KEYS, mean.tolist()))
+        row["inflation_error"] = dict(zip(DNN_FIT_KEYS, error.tolist()))
+        row["corrected"] = {k: apparent[k] * (1 + m) for k, m in zip(DNN_FIT_KEYS, mean)}
+    else:
+        row["corrected"] = dict(apparent)
+    return row
+
+
+def dnn_fit_cut_indices():
+    step = args.fine_step
+    if args.vbf_cut_values is not None:
+        values = np.asarray(args.vbf_cut_values, dtype=np.float64)
+    else:
+        start, stop, cut_step = args.vbf_cut_grid
+        values = np.arange(start, stop + 0.5 * cut_step, cut_step)
+    indices = np.unique(np.round(values / step).astype(int))
+    edge_stride = int(round(args.edge_step / step))
+    n_fine = int(round(1 / step))
+    # at least one candidate bin above the cut
+    return [int(i) for i in indices if 0 < i <= n_fine - edge_stride]
+
+
+def category_passes(templates, setup):
+    """The whole category, as a single bin, must pass the bin rule (else no allowed binning exists)."""
+    for c in DNN_FIT_CATEGORIES:
+        if not bin_allowed(templates[c]["b"].sum(), templates[c]["var"].sum()):
+            return False
+    return True
+
+
+def run_dnn_fit(processes_opt, processes_test=None):
+    rng = np.random.default_rng(args.seed)
+    epsilons = sorted(args.epsilons, reverse=True)
+    os.makedirs(args.output, exist_ok=True)
+
+    # ---- 1. scan of the VBF cut, binning at --scan-epsilon
+    cut_scan = []
+    for cut_index in dnn_fit_cut_indices():
+        setup = DnnFitSetup(processes_opt, cut_index)
+        templates = setup.templates()
+        yields = {k: float(templates["catdnnvbf"][k].sum()) for k in ("b", "ggF", "VBF")}
+        if not category_passes(templates, setup):
+            logger.info(f"VBF cut {setup.cut:.3f}: a category fails the bin rule as a single bin (catdnnvbf: bkg {yields['b']:.2f}), skipped")
+            cut_scan.append({"vbf_cut": setup.cut, "valid": False, "catdnnvbf_yields": yields})
+            continue
+        binning = BinningSearch(templates, setup).binning(args.scan_epsilon)
+        boot = dnn_fit_bootstrap(setup, templates, [args.scan_epsilon], args.scan_bootstrap, rng, references=False) if args.scan_bootstrap >= 2 else None
+        row = dnn_fit_summary(("dp", args.scan_epsilon), binning, templates, setup, boot)
+        row.update({"vbf_cut": setup.cut, "valid": True, "catdnnvbf_yields": yields})
+        cut_scan.append(row)
+        logger.info(f"VBF cut {setup.cut:.3f}: bins [{row['n_bins']['catdnnvbf']}, {row['n_bins']['catdnnggf']}], "
+                    f"apparent ggF {row['apparent']['ggF']:.3g} VBF {row['apparent']['VBF']:.4g} F {row['apparent']['F']:.4g}, "
+                    f"corrected F {row['corrected']['F']:.4g} (catdnnvbf: bkg {yields['b']:.2f}, VBF {yields['VBF']:.3f}, ggF {yields['ggF']:.3f})")
+    valid = [r for r in cut_scan if r["valid"] and np.isfinite(r["corrected"]["F"])]
+    if not valid:
+        raise RuntimeError("No VBF cut of the scan gives a valid binning")
+    best_cut_row = min(valid, key=lambda r: r["corrected"]["F"])
+    logger.info(f"Best VBF cut: {best_cut_row['vbf_cut']:.3f} (corrected F {best_cut_row['corrected']['F']:.4g})")
+
+    # ---- 2. epsilon scan with bootstrap at the chosen cut
+    setup = DnnFitSetup(processes_opt, int(round(best_cut_row["vbf_cut"] / args.fine_step)))
+    templates = setup.templates()
+    search = BinningSearch(templates, setup)
+    binnings = search.all_binnings(epsilons)
+    logger.info(f"Reference limits (finest allowed binning): ggF {search.mu['ggF']:.3g}, VBF {search.mu['VBF']:.4g}")
+    boot = dnn_fit_bootstrap(setup, templates, epsilons, args.bootstrap, rng)
+    rows = [dnn_fit_summary(m, b, templates, setup, boot) for m, b in binnings.items()]
+    references = {r["method"]: r for r in rows if r["epsilon"] is None}
+    scan = sorted([r for r in rows if r["epsilon"] is not None], key=lambda r: -r["epsilon"])
+    finite = [r for r in scan if np.isfinite(r["corrected"]["F"])]
+    best = min(r["corrected"]["F"] for r in finite)
+    chosen = max((r for r in finite if r["corrected"]["F"] <= best * (1 + args.tolerance)), key=lambda r: r["epsilon"])
+    copies = boot[("dp", chosen["epsilon"])]["binnings"]
+    frequency = {c: [float(np.mean([edge in b[c] for b in copies])) for edge in setup.grid[c]] for c in DNN_FIT_CATEGORIES}
+
+    def line(r):
+        eps = "-" if r["epsilon"] is None else f"{100 * r['epsilon']:g}%"
+        name = r["method"] if r["epsilon"] is None else "dp"
+        infl = r.get("inflation", {}).get("F", np.nan)
+        return (f"{name:6s} {eps:>7s}  [{r['n_bins']['catdnnvbf']:2d}, {r['n_bins']['catdnnggf']:2d}]   "
+                f"{r['apparent']['ggF']:7.3f} {r['apparent']['VBF']:8.2f} {r['apparent']['F']:8.3f}   {100 * infl:6.1f}%   "
+                f"{r['corrected']['ggF']:7.3f} {r['corrected']['VBF']:8.2f} {r['corrected']['F']:8.3f}")
+    lines = [f"VBF cut {setup.cut:.3f}",
+             "method    eps  bins [vbf, ggf]  apparent ggF    VBF        F   infl. F   corrected ggF   VBF        F"]
+    for r in list(references.values()) + scan:
+        lines.append(line(r) + ("   <- chosen" if r is chosen else ""))
+    for c in DNN_FIT_CATEGORIES:
+        position = {int(e): i for i, e in enumerate(setup.grid[c])}
+        often = {p: round(frequency[c][position[e]], 2) for p, e in zip(chosen["edges"][c][1:-1], chosen["grid_edges"][c][1:-1])}
+        lines.append(f"{c}: {chosen['edges'][c]}   (inner edge: fraction of bootstrap copies) {often}")
+    logger.info("\n" + "\n".join(lines))
+
+    result = {
+        "vbf_cut": setup.cut,
+        "edges": chosen["edges"],
+        "fit_variables": DNN_FIT_SCORE,
+        "vbf_kinematic_cuts": {"mjj_min": args.vbf_mjj_min, "deta_min": args.vbf_deta_min},
+        "chosen": chosen,
+        "reference_limits": search.mu,
+        "references": references,
+        "epsilon_scan": scan,
+        "cut_scan": cut_scan,
+        "edge_frequency": frequency,
+        "settings": vars(args),
+    }
+    if processes_test is not None:
+        test_setup = DnnFitSetup(processes_test, setup.cut_index)
+        test_templates = test_setup.templates()
+        result["held_out"] = {name: dnn_fit_limits(test_templates, r["grid_edges"])
+                              for name, r in [("chosen", chosen)] + list(references.items())}
+        logger.info(f"Held-out half: {result['held_out']}")
+    output_file = os.path.join(args.output, "dnn_fit_binning.json")
+    with open(output_file, "w") as f:
+        json.dump(result, f, indent=2, default=float)
+    logger.info(f"Saved the DNN fit binning to {output_file}: set boosted_single_ggf_cat=True and boosted_dnn_fit_binning to this file")
+
+    plot_dnn_fit_cut_scan(cut_scan, setup.cut, os.path.join(args.output, "dnn_fit_cut_scan"))
+    plot_dnn_fit_epsilon_scan(scan, references, chosen, os.path.join(args.output, "dnn_fit_epsilon_scan"))
+    plot_dnn_fit_templates(setup, templates, chosen["grid_edges"], frequency, os.path.join(args.output, "dnn_fit_templates"))
+    return result
+
+
+def _style(ax):
+    ax.grid(axis="y", color="#e6e6e3", lw=0.8)
+    ax.set_axisbelow(True)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+
+
+def plot_dnn_fit_cut_scan(cut_scan, chosen_cut, output_file):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    rows = [r for r in cut_scan if r["valid"]]
+    x = np.array([r["vbf_cut"] for r in rows])
+    fig, axes = plt.subplots(3, 1, figsize=(7, 8.5), sharex=True, constrained_layout=True)
+    for ax, key, label in ((axes[0], "F", f"F = ggF^{1 - args.vbf_weight:g} x VBF^{args.vbf_weight:g}"),
+                           (axes[1], "ggF", "ggF limit"), (axes[2], "VBF", "VBF limit")):
+        ax.plot(x, [r["apparent"][key] for r in rows], "o-", color=COLOR_RESTRICTED, lw=1.5, ms=4, label="apparent")
+        ax.plot(x, [r["corrected"][key] for r in rows], "o-", color=COLOR_FREE, lw=2, ms=4, label="corrected (bootstrap)")
+        ax.axvline(chosen_cut, color=COLOR_MUTED, ls=":", lw=1)
+        ax.set_ylabel(label + "\n(lower is better)")
+        _style(ax)
+    axes[0].legend(frameon=False, fontsize=9)
+    axes[0].set_title(f"Scan of the VBF score cut (binning at epsilon = {100 * args.scan_epsilon:g}%, dotted: chosen)", fontsize=10)
+    axes[2].set_xlabel("VBF score cut of catdnnvbf (sig_bkg_dnn_score_VBFvsBKG)")
+    for ext in ("png", "pdf"):
+        fig.savefig(f"{output_file}.{ext}", dpi=140)
+    plt.close(fig)
+
+
+def plot_dnn_fit_epsilon_scan(scan, references, chosen, output_file):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, (top, bottom) = plt.subplots(2, 1, figsize=(6.5, 6.5), sharex=True, constrained_layout=True)
+    eps = [100 * r["epsilon"] for r in scan]
+    top.plot(eps, [r["apparent"]["F"] for r in scan], "o-", color=COLOR_RESTRICTED, lw=2, ms=6, label="apparent")
+    top.errorbar(eps, [r["corrected"]["F"] for r in scan], yerr=[r["apparent"]["F"] * r["inflation_error"]["F"] for r in scan],
+                 fmt="o-", color=COLOR_FREE, lw=2, ms=6, label="corrected (bootstrap)")
+    for name, ls in (("rule", "--"), ("equal", ":")):
+        if name in references:
+            top.axhline(references[name]["corrected"]["F"], color=COLOR_MUTED, ls=ls, lw=1.5,
+                        label=f"{args.equal_bins} equal bins{' + rule' if name == 'rule' else ''}, corrected")
+    bottom.plot(eps, [sum(r["n_bins"].values()) for r in scan], "o-", color=COLOR_INK, lw=2, ms=6)
+    for ax in (top, bottom):
+        ax.axvline(100 * chosen["epsilon"], color=COLOR_MUTED, lw=1, ls=":")
+        _style(ax)
+    top.set_xscale("log")
+    top.invert_xaxis()
+    top.set_ylabel("F, lower is better")
+    bottom.set_ylabel("number of bins, both categories")
+    bottom.set_xlabel("epsilon [% of the total score per bin]  (more bins to the right)")
+    top.legend(frameon=False, fontsize=9)
+    for ext in ("png", "pdf"):
+        fig.savefig(f"{output_file}.{ext}", dpi=140)
+    plt.close(fig)
+
+
+def plot_dnn_fit_templates(setup, templates, binning, frequency, output_file):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fine = np.arange(setup.n_fine + 1) * args.fine_step
+    fig, axes = plt.subplots(3, 2, figsize=(10, 9), constrained_layout=True, gridspec_kw={"height_ratios": [1.3, 1.3, 1]})
+    for col, c in enumerate(DNN_FIT_CATEGORIES):
+        index = np.array(binning[c])
+        edges = fine[index]
+        candidate_index = setup.grid[c]
+        candidates = fine[candidate_index]
+        signal = DNN_FIT_PRIMARY[c]
+        for ax, key, label, color in ((axes[0, col], "b", "background", COLOR_FREE), (axes[1, col], signal, f"{signal} signal (SM)", COLOR_RESTRICTED)):
+            ax.stairs(rebin_fine(templates[c][key], candidate_index) / np.diff(candidates), candidates, color=COLOR_MUTED, lw=1,
+                      label=f"{args.edge_step:g} bins")
+            ax.stairs(rebin_fine(templates[c][key], index) / np.diff(edges), edges, color=color, lw=2, label="chosen bins")
+            ax.set_title(f"{c}: {label}, {len(edges) - 1} bins", fontsize=10, color=COLOR_INK)
+            if key == "b":
+                ax.set_yscale("log")
+            _style(ax)
+            ax.legend(frameon=False, fontsize=8)
+        axes[2, col].bar(candidates[1:-1], frequency[c][1:-1], width=0.7 * args.edge_step, color=COLOR_INK)
+        inner = edges[1:-1]
+        axes[2, col].plot(inner, np.full(len(inner), 1.06), "v", color=COLOR_RESTRICTED, ms=7, clip_on=False)
+        axes[2, col].set_ylim(0, 1.1)
+        axes[2, col].set_title("edge frequency in bootstrap copies (▼ chosen)", fontsize=10, color=COLOR_INK, pad=12)
+        axes[2, col].set_xlabel(DNN_FIT_SCORE[c])
+        _style(axes[2, col])
+    axes[0, 0].set_ylabel("events / unit score")
+    axes[1, 0].set_ylabel("events / unit score")
+    axes[2, 0].set_ylabel("fraction of copies")
+    fig.suptitle(f"Chosen DNN fit binning, VBF cut {setup.cut:.3f}", fontsize=12, color=COLOR_INK)
+    for ext in ("png", "pdf"):
+        fig.savefig(f"{output_file}.{ext}", dpi=130)
+    plt.close(fig)
+
+
 if __name__ == "__main__":
     CACHE_KEYS = ["discriminant", "mass_column", "ggf_pattern", "vbf_pattern", "signal_region",
-              "qcd_region", "norm_num_region", "norm_denom_region"]
+              "qcd_region", "norm_num_region", "norm_denom_region", "dnn_fit"]
     cache_meta = json.dumps({k: getattr(args, k) for k in CACHE_KEYS}, sort_keys=True)
 
     if args.cache and os.path.exists(args.cache):
@@ -974,6 +1438,10 @@ if __name__ == "__main__":
         processes_test = {n: select_events(p, 1) for n, p in processes_all.items()}
     else:
         processes_opt = processes_all
+
+    if args.dnn_fit:
+        run_dnn_fit(processes_opt, processes_test if args.holdout else None)
+        raise SystemExit(0)
 
     grids = make_grids(processes_opt)
     logger.info(f"Grid sizes: TXbb {len(grids['t'])}, ggF {len(grids['g'])}, VBF {len(grids['v'])}")

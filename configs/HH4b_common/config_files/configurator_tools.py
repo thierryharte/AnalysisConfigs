@@ -1,5 +1,6 @@
 from collections import defaultdict
 import copy
+import json
 import re
 
 from pocket_coffea.lib.columns_manager import ColOut
@@ -18,6 +19,8 @@ from configs.HH4b_common.config_files.variables_dict import (
     variables_dict_vbf,
     variable_dict_bkg_morphing,
     get_variables_dict_sig_bkg_score,
+    get_variables_dict_dnn_fit_transformed,
+    DNN_FIT_CATEGORY_SCORES,
 )
 
 
@@ -84,6 +87,11 @@ def get_variables_dict(
             # bins_spanet_final = bins_spanet[::step]
         if not has_qt:
             variables_dict.update(get_variables_dict_sig_bkg_score(False, "", BOOSTED))
+        if BOOSTED and config_options_dict.get("boosted_dnn_fit_binning"):
+            # Optimised binning of the DNN fit: "transformed" (variable-width) copies of the fit score histograms
+            binning = load_dnn_fit_binning(config_options_dict["boosted_dnn_fit_binning"])
+            print(f"DNN fit binning: {binning['edges']}")
+            variables_dict.update(get_variables_dict_dnn_fit_transformed(binning["edges"]))
     # Sort of lazy implementation. If neither SPANet nor RUN2 are active, no variables are saved.
     if (BOOSTED) and (not SPANET) and (not RUN2):
         print(" - Removing non-FatJetGood variables")
@@ -304,7 +312,40 @@ def txbb_wp_bins(region_setting, txbb_cdf_max_wp=0):
     return bins
 
 
-def define_single_category(category_name, wide_cr=False, ggf_vbf_threshold=False, full_sideband=False, region_setting="40GeV", optimised_cuts=False, score_suffix="", cut_sub_above_lead=False, txbb_cdf_max_wp=0, ef_bothhiggs_cut=True, no_dnn_ggf_cat_cut=False):
+def load_dnn_fit_binning(binning):
+    """Binning of the boosted DNN fit with a single ggF category (option `boosted_dnn_fit_binning`).
+
+    `binning`: path to the binning.json written by scripts/optimise_boosted_categories.py --dnn-fit, or a dict with the same
+    keys: {"vbf_cut": VBF score cut (optional), "edges": {"catdnnvbf": [...], "catdnnggf": [...]}}.
+    Returns {"vbf_cut": float or None, "edges": {category: [edges]}}."""
+    if isinstance(binning, str):
+        with open(binning) as f:
+            binning = json.load(f)
+    if "edges" not in binning:
+        raise ValueError(f"DNN fit binning: no 'edges' in {sorted(binning)}")
+    unknown = set(binning["edges"]) - set(DNN_FIT_CATEGORY_SCORES)
+    if unknown:
+        raise ValueError(f"DNN fit binning: unknown categories {sorted(unknown)}, expected {sorted(DNN_FIT_CATEGORY_SCORES)}")
+    vbf_cut = binning.get("vbf_cut")
+    if vbf_cut is not None and "catdnnvbf" in binning["edges"] and abs(binning["edges"]["catdnnvbf"][0] - vbf_cut) > 1e-6:
+        raise ValueError(f"DNN fit binning: the catdnnvbf edges start at {binning['edges']['catdnnvbf'][0]}, not at the VBF cut {vbf_cut}")
+    return {"vbf_cut": None if vbf_cut is None else float(vbf_cut), "edges": {c: [float(e) for e in v] for c, v in binning["edges"].items()}}
+
+
+def get_boosted_vbf_score_cut(config_options_dict):
+    """VBF score cut of catdnnvbf: `boosted_vbf_score_cut`, else the one of `boosted_dnn_fit_binning`, else 0.9.
+    If both are given they must agree (the binning of catdnnvbf starts at the cut)."""
+    cut = config_options_dict.get("boosted_vbf_score_cut")
+    binning = config_options_dict.get("boosted_dnn_fit_binning")
+    binning_cut = load_dnn_fit_binning(binning)["vbf_cut"] if binning else None
+    if cut is not None and binning_cut is not None and abs(cut - binning_cut) > 1e-6:
+        raise ValueError(f"boosted_vbf_score_cut = {cut} differs from the VBF cut {binning_cut} of boosted_dnn_fit_binning")
+    if cut is None:
+        cut = binning_cut if binning_cut is not None else 0.9
+    return float(cut)
+
+
+def define_single_category(category_name, wide_cr=False, ggf_vbf_threshold=False, full_sideband=False, region_setting="40GeV", optimised_cuts=False, score_suffix="", cut_sub_above_lead=False, txbb_cdf_max_wp=0, ef_bothhiggs_cut=True, no_dnn_ggf_cat_cut=False, vbf_score_cut=0.9, vbf_mjj_min=None, vbf_deta_min=None):
     """
     Define a single category for the analysis.
 
@@ -320,6 +361,8 @@ def define_single_category(category_name, wide_cr=False, ggf_vbf_threshold=False
     `score_suffix` selects the DNN/BDT scores used for the boosted categories (e.g. "_qcdsb" or "_ttsb" for the
     scores evaluated with shifted Higgs masses in the fit sidebands, see `VBFHH4bProcessor.eval_sideband_scores`).
     `no_dnn_ggf_cat_cut`: the boosted categories use the DNN scores even without `optimised_cuts` (needed by cat95/80/65/09vbf).
+    `vbf_score_cut`: VBF score cut of catdnnvbf (catdnnggf is its complement), see `single_ggf_cat`; `vbf_mjj_min`,
+    `vbf_deta_min`: optional VBF jet pair cuts of catdnnvbf (None: no cut).
     """
     cut_list = []
     # number of b jets
@@ -388,6 +431,11 @@ def define_single_category(category_name, wide_cr=False, ggf_vbf_threshold=False
             cut_list.append(cuts.hh4b_boosted_category_65(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
         if "cat09vbf" in category_name:
             cut_list.append(cuts.hh4b_boosted_category_09vbf(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
+        dnn_fit_kwargs = dict(score_suffix=score_suffix, vbf_score_cut=vbf_score_cut, vbf_mjj_min=vbf_mjj_min, vbf_deta_min=vbf_deta_min)
+        if "catdnnvbf" in category_name:
+            cut_list.append(cuts.hh4b_boosted_category_dnnvbf(**dnn_fit_kwargs))
+        if "catdnnggf" in category_name:
+            cut_list.append(cuts.hh4b_boosted_category_dnnggf(**dnn_fit_kwargs))
 
     # mass cuts
     elif "VR1" not in category_name:
@@ -465,8 +513,16 @@ def define_categories(
     fit_sidebands=False,
     no_dnn_ggf_cat_cut=False,
     ef_bothhiggs_cut=True,
+    single_ggf_cat=False,
+    vbf_score_cut=0.9,
+    vbf_mjj_min=None,
+    vbf_deta_min=None,
 ):
-    """Define the categories for the analysis."""
+    """Define the categories for the analysis.
+
+    `single_ggf_cat` (boosted DNN fit): only two signal categories, catdnnvbf (VBF score > vbf_score_cut, optionally
+    mjj > vbf_mjj_min and deta > vbf_deta_min if not None, fit in the VBF score) and catdnnggf (everything else, fit in the ggF score), instead of
+    cat95/cat80/cat65/cat09vbf (`no_dnn_ggf_cat_cut`) or cat1/cat2/cat3/catvbf/catqcd."""
     categories_dict = {}
 
     if boosted:
@@ -475,11 +531,12 @@ def define_categories(
         # All ABCD regions must share the same region definition, otherwise the regions are inconsistent
         region_kwargs = dict(full_sideband=full_sideband, region_setting=region_setting, optimised_cuts=optimised_cuts,
                              cut_sub_above_lead=cut_sub_above_lead, txbb_cdf_max_wp=txbb_cdf_max_wp, ef_bothhiggs_cut=ef_bothhiggs_cut,
-                             no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut)
+                             no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, vbf_score_cut=vbf_score_cut, vbf_mjj_min=vbf_mjj_min,
+                             vbf_deta_min=vbf_deta_min)
         # The signal categories cut on the DNN scores (optimised cuts) or, without optimised cuts, on the BDT scores.
         # If neither is available, only the ABCD regions are defined.
-        signal_categories = bool(optimised_cuts) or bool(bdt_model) or no_dnn_ggf_cat_cut
-        if signal_categories and not no_dnn_ggf_cat_cut:
+        signal_categories = bool(optimised_cuts) or bool(bdt_model) or no_dnn_ggf_cat_cut or single_ggf_cat
+        if signal_categories and not no_dnn_ggf_cat_cut and not single_ggf_cat:
             # The CDF-rescaled TXbb (txbb_cdf_wps) only exists as a working-point index: the category cuts must be working points
             # (the `no_dnn_ggf_cat_cut` categories cut on the working points 0.65, 0.8, 0.95 by construction)
             cuts.check_boosted_category_txbb_cuts(region_setting, optimised_cuts, txbb_cdf_max_wp, wps_only=txbb_cdf_wps)
@@ -502,10 +559,15 @@ def define_categories(
         categories_dict |= define_single_category("boosted_control_sideband_region_A", **region_kwargs)
         # Signal subcategories: cut on the ggF / VBF scores, or with `no_dnn_ggf_cat_cut` on the subleading TXbb only
         # (and the VBF score for cat09vbf)
-        subcats = ("cat95", "cat80", "cat65", "cat09vbf") if no_dnn_ggf_cat_cut else ("cat1", "cat2", "cat3", "catvbf", "catqcd")
+        if single_ggf_cat:
+            subcats = ("catdnnvbf", "catdnnggf")
+        elif no_dnn_ggf_cat_cut:
+            subcats = ("cat95", "cat80", "cat65", "cat09vbf")
+        else:
+            subcats = ("cat1", "cat2", "cat3", "catvbf", "catqcd")
         # Closure check of the subcategories in the mass sideband (with the nominal scores). With `fit_sidebands` the same categories
         # are defined below with the mass-shifted scores ("_qcdsb") instead.
-        closure_subcats = signal_categories and not fit_sidebands and not no_dnn_ggf_cat_cut
+        closure_subcats = signal_categories and not fit_sidebands and not no_dnn_ggf_cat_cut and not single_ggf_cat
         if bkg_morphing_dnn:
             categories_dict |= define_single_category("boosted_control_sideband_region_A_postW", **region_kwargs)
             if signal_categories:

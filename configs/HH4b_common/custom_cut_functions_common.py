@@ -524,6 +524,22 @@ def hh4b_boosted_category_09vbf(events, params, **kwargs):
     return cat_mask
 
 
+def hh4b_boosted_category_dnnvbf(events, params, **kwargs):
+    """VBF category of the DNN fit: VBF score above the (optimised) cut `vbf_score_cut`. Only on the DNN score by default;
+    optional VBF jet pair cuts `vbf_mjj_min` / `vbf_deta_min` (None: no cut, as cat09vbf with 400 / 3.5)."""
+    cat_mask = events[params["score_vbf"]] > params["vbf_score_cut"]
+    if params["vbf_mjj_min"] is not None:
+        cat_mask = cat_mask & (events["mjjJetGoodVBFGood"] > params["vbf_mjj_min"])
+    if params["vbf_deta_min"] is not None:
+        cat_mask = cat_mask & (events["detaJetGoodVBFGood"] > params["vbf_deta_min"])
+    return ak.fill_none(cat_mask, False)
+
+
+def hh4b_boosted_category_dnnggf(events, params, **kwargs):
+    """Single (inclusive) ggF category of the DNN fit: every event not in catdnnvbf."""
+    return ~hh4b_boosted_category_dnnvbf(events, params)
+
+
 def hh4b_boosted_category_95(events, params, **kwargs):
     """Subleading TXbb above the 0.95 working point, outside cat09vbf (same TXbb convention as the other categories)."""
     txbb = _SubleadingTXbb(events, params)

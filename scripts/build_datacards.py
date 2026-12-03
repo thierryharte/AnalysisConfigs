@@ -162,6 +162,30 @@ parser.add_argument(
     help="Old subregions defined by the ggf dnn score (catvbf, cat1, cat2, cat3), fit in SubLeadingHiggsMass",
 )
 parser.add_argument(
+    "-sg",
+    "--single-ggf",
+    action="store_true",
+    default=False,
+    help="DNN fit with a single ggF category (workflow option boosted_single_ggf_cat): catdnnvbf, fit in "
+         "sig_bkg_dnn_score_VBFvsBKG above the VBF cut, and catdnnggf, fit in sig_bkg_dnn_score_ggFvsBKG. "
+         "Takes precedence over --no-dnn-cuts / --dnn-cuts",
+)
+parser.add_argument(
+    "-tr",
+    "--transformed",
+    action="store_true",
+    default=False,
+    help="With --single-ggf: fit the variable-width histograms sig_bkg_dnn_score_*vsBKG_transformed (optimised binning, "
+         "workflow option boosted_dnn_fit_binning) instead of the fine ones",
+)
+parser.add_argument(
+    "--vbf-cut",
+    type=float,
+    default=None,
+    help="With --single-ggf and the fine histograms: lower end of the catdnnvbf fit range. Default: the VBF cut of the input "
+         "(config.json: boosted_vbf_score_cut, else the vbf_cut of boosted_dnn_fit_binning, else 0.9)",
+)
+parser.add_argument(
     "--qcd-ttsb",
     choices=["lnN", "shared"],
     default="shared",
@@ -254,6 +278,10 @@ parser.add_argument(
 )
 
 args = parser.parse_args()
+if args.transformed and not args.single_ggf:
+    parser.error("--transformed needs --single-ggf")
+if args.single_ggf and not args.boosted:
+    parser.error("--single-ggf is only implemented for the boosted analysis (--boosted)")
 if args.require_template_weight is None:
     args.require_template_weight = args.fit_sidebands or args.sidebands is not None
 if args.sidebands:
@@ -367,8 +395,35 @@ SCORE_VARIABLE = "TTbarQCDDiscriminant"
 # Define the new region name
 # region_info: {datacard region: {"kind": "SR" / "QCDsb" / "TTsb", "category": category}}
 region_info = {}
+def input_vbf_score_cut():
+    """VBF score cut of catdnnvbf of the input (see --vbf-cut)."""
+    if args.vbf_cut is not None:
+        return args.vbf_cut
+    try:
+        with open(os.path.join(input_dir, "config.json")) as f:
+            options = json.load(f)["workflow"]["workflow_options"]
+    except (OSError, KeyError) as e:
+        logging.warning(f"Could not read the workflow options from config.json ({e!r}), VBF cut 0.9")
+        return 0.9
+    if options.get("boosted_vbf_score_cut") is not None:
+        return float(options["boosted_vbf_score_cut"])
+    binning = options.get("boosted_dnn_fit_binning")
+    if isinstance(binning, str):
+        with open(binning) as f:
+            binning = json.load(f)
+    if isinstance(binning, dict) and binning.get("vbf_cut") is not None:
+        return float(binning["vbf_cut"])
+    return 0.9
+
+
 if args.boosted:
-    if args.no_dnn_cuts:
+    if args.single_ggf:
+        region_name_list = ["catdnnvbf", "catdnnggf"]
+        dnn_fit_suffix = "_transformed" if args.transformed else ""
+        # the transformed VBF histogram starts at the cut, the fine one is cut to (VBF cut, 1]
+        vbf_fit_range = None if args.transformed else (input_vbf_score_cut(), 1.0)
+        logging.info(f"Single ggF category: {region_name_list}, fit range of catdnnvbf {vbf_fit_range}")
+    elif args.no_dnn_cuts:
         region_name_list = ["cat09vbf", "cat95", "cat80", "cat65"]
     else:
         region_name_list = ["catvbf", "cat1", "cat2", "cat3"]
@@ -385,7 +440,9 @@ if args.boosted:
         "bkg_control_region_name": "boosted_control_sideband_region_A_postW",
     }
     for name, sig, bkg in zip(region_name_list, sig_region_name, bkg_region_name):
-        if args.no_dnn_cuts:
+        if args.single_ggf:
+            fit_var = ("sig_bkg_dnn_score_VBFvsBKG" if "vbf" in name else "sig_bkg_dnn_score_ggFvsBKG") + dnn_fit_suffix
+        elif args.no_dnn_cuts:
             if "vbf" in name:
                 fit_var = "sig_bkg_dnn_score_VBFvsBKG"
             else:
@@ -400,7 +457,8 @@ if args.boosted:
                 }
         region_info[f"HH4b_merged_{name}"] = {
                 "kind": "SR", "category": name,
-                "fit_range": (0.9, 1.0) if (args.no_dnn_cuts and "vbf" in name) else args.fit_range,
+                "fit_range": (vbf_fit_range if "vbf" in name else args.fit_range) if args.single_ggf
+                             else (0.9, 1.0) if (args.no_dnn_cuts and "vbf" in name) else args.fit_range,
                 }
         if args.fit_sidebands:
             # One-bin sideband cards (rebinned to a single bin below)
@@ -450,7 +508,7 @@ if args.boosted:
             region_definitions[f"HH4b_{kind}_{name}"] = {
                     "fit_variable": fit_variable, "sig_region_name": sig, "bkg_region_name": bkg, **norm_regions}
             # --fit-range is meant for the fit variable of the signal regions: only applied if the sideband fits the same one
-            same_variable = fit_variable == "SubLeadingHiggsMass" and not args.no_dnn_cuts
+            same_variable = fit_variable == "SubLeadingHiggsMass" and not args.no_dnn_cuts and not args.single_ggf
             region_info[f"HH4b_{kind}_{name}"] = {"kind": kind, "category": name, "fit_range": args.fit_range if same_variable else None}
 
 else:
@@ -1284,7 +1342,8 @@ if __name__ == "__main__":
         # -- Histograms --
         histograms_dict = {}
         for key, sob_hist in coffea_file["variables"].items():
-            if value["fit_variable"] in key:
+            # the fine fit variable also matches its "_transformed" (variable-width) copy: take only the one asked for
+            if value["fit_variable"] in key and ("_transformed" in value["fit_variable"] or not key.endswith("_transformed")):
                 # Range of the fit variable, per region (region_info): the signal regions and the shape sidebands with the
                 # same fit variable, never the one-bin sidebands (only their yield enters) nor TTbarQCDDiscriminant
                 fit_range = region_info[region_name].get("fit_range")

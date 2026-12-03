@@ -393,6 +393,20 @@ default_config_options_dict = {
     "boosted_fit_sidebands": False,
     "boosted_EF_bothHiggs_cut": True,
     "boosted_no_ggf_cat_cut": False,
+    # Boosted DNN fit with a single ggF category: the signal categories are catdnnvbf (VBF score
+    # sig_bkg_dnn_score_VBFvsBKG > boosted_vbf_score_cut, fit in the VBF score) and catdnnggf (everything else,
+    # fit in sig_bkg_dnn_score_ggFvsBKG). Takes precedence over boosted_no_ggf_cat_cut (cat95/cat80/cat65/cat09vbf).
+    "boosted_single_ggf_cat": False,
+    # VBF score cut of catdnnvbf. None: the "vbf_cut" of boosted_dnn_fit_binning if given, else 0.9
+    "boosted_vbf_score_cut": None,
+    # Optional VBF jet pair cuts of catdnnvbf on top of the score cut (None: no cut; cat09vbf uses 400 / 3.5)
+    "boosted_vbf_mjj_min": None,
+    "boosted_vbf_deta_min": None,
+    # Optimised binning of the DNN fit: path to the binning.json of scripts/optimise_boosted_categories.py --dnn-fit, or a
+    # dict {"vbf_cut": ..., "edges": {"catdnnvbf": [...], "catdnnggf": [...]}}. Adds the variable-width histograms
+    # sig_bkg_dnn_score_VBFvsBKG_transformed / sig_bkg_dnn_score_ggFvsBKG_transformed next to the fine ones
+    # (build_datacards.py --single-ggf --transformed). None: only the fine histograms.
+    "boosted_dnn_fit_binning": None,
     # If True, use as preselection the full cumulative cutflow of VBF_HH4b_boosted_cutflow.py (alignment studies:
     # MET filters -> jet veto map -> 0lep -> H1/H2 pT>250 -> A1 HLT -> H1 msd>50 -> H1 pT>300 -> TXbb -> mass)
     # and its object definitions (params/object_preselection_boosted_cutflow_approach.yaml) instead of the default

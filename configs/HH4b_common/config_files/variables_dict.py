@@ -1251,3 +1251,38 @@ def get_variables_dict_sig_bkg_score(transformed_bins, y="", boosted=False):
             storage="weight",
         )
     return score_histograms
+
+
+# Fit categories of the boosted DNN fit with a single ggF category and the DNN score they are fitted in
+DNN_FIT_CATEGORY_SCORES = {"catdnnvbf": "sig_bkg_dnn_score_VBFvsBKG", "catdnnggf": "sig_bkg_dnn_score_ggFvsBKG"}
+DNN_FIT_TRANSFORMED_SUFFIX = "_transformed"
+
+
+def get_variables_dict_dnn_fit_transformed(edges):
+    """Variable-width ("transformed") histograms of the boosted fit scores, next to the fine (1000-bin) ones.
+
+    `edges`: {category: bin edges} of the DNN fit categories (catdnnvbf, catdnnggf), e.g. the optimised binning of
+    scripts/optimise_boosted_categories.py --dnn-fit. The histogram of the score of each category gets its edges
+    (the VBF one starts at the VBF score cut, lower values go to the underflow)."""
+    histograms = {}
+    for category, field in DNN_FIT_CATEGORY_SCORES.items():
+        if category not in edges:
+            continue
+        bins = [float(e) for e in edges[category]]
+        if len(bins) < 2 or any(b >= a for a, b in zip(bins[1:], bins[:-1])):
+            raise ValueError(f"DNN fit binning of {category}: edges must be increasing, got {bins}")
+        histograms[field + DNN_FIT_TRANSFORMED_SUFFIX] = HistConf(
+            [
+                Axis(
+                    coll="events",
+                    field=field,
+                    bins=bins,
+                    type="variable",
+                    start=bins[0],
+                    stop=bins[-1],
+                    label=f"{field} ({category} fit binning)",
+                )
+            ],
+            storage="weight",
+        )
+    return histograms

@@ -10,13 +10,13 @@ onnx_model_dict  |= {
     "bkg_morphing_dnn": "/pnfs/psi.ch/cms/trivcat/store/user/tharte/datasets/ML_pytorch_matteo/out/kfold/boosted_vbf/1_16_23_1e-4_e20drop95_boosted_aligned_cutflow_cdf/kfold_onnx/kfold_morphing_ttbar_subtracted_median.onnx",
     # "bkg_morphing_spread_dnn": "/work/tharte/datasets/ML_pytorch/out/bkg_reweighting/DHH_method_20_runs_postEE/best_models/ratio/all_ratios_model_onnx.onnx", # --> training on postEE
     # "sig_bkg_dnn": "/work/tharte/datasets/ML_pytorch_matteo/out/sig_bkg_classifier/boosted/1e-4_e20drop95_minDelta1em5_boosted_signal_background_classifier_50GeV_txbbwps_nomet_h2mass/state_dict/model_best_epoch_88.onnx",
-    "sig_bkg_dnn": "/pnfs/psi.ch/cms/trivcat/store/user/tharte/datasets/ML_pytorch_matteo/out/sig_bkg_classifier/boosted/1_16_23_1e-4_e20drop95_minDelta1em5_boosted_signal_bkg_aligned_cutflow_cdf/kfold_onnx/kfold_classifier_event_fold.onnx",
+    "sig_bkg_dnn": "/work/tharte/datasets/ML_pytorch_matteo/out/sig_bkg_classifier/boosted/1_16_24_1e-4_e20drop95_minDelta1em5_boosted_signal_bkg_aligned_cutflow_cdf_withh2txbb/kfold_onnx/kfold_classifier_event_fold.onnx",
 }
 
 
 config_options_dict |= {
     "dnn_variables": True,
-    "sig_bkg_dnn_input_variables": dnn_vars.sig_bkg_boosted_dnn_input_variables_other_group_txbb_wp_txbbwp_nomet_h1txbb_nomorph,
+    "sig_bkg_dnn_input_variables": dnn_vars.sig_bkg_boosted_dnn_input_variables_other_group_txbb_wp_txbbwp_nomet_h1txbb_nomorph_h2txbb,
     "bkg_morphing_dnn_input_variables": dnn_vars.bkg_morphing_boosted_dnn_input_variables_other_group_txbb_wp_nomet_h1txbb_nomorph,
     "vbf_discriminator_input_variables": dnn_vars.vbf_discriminator_boosted_dnn_input_variables,
     "max_num_jets_vbf_discriminator": 2,
@@ -63,8 +63,11 @@ config_options_dict |= {
         ]
     },
     "txbb_cdf_max_wp": 3,
-    "boosted_no_ggf_cat_cut": True,
+    "boosted_no_ggf_cat_cut": False,
+    "boosted_single_ggf_cat": True,
+    "boosted_vbf_score_cut": 0.990,  # None: the vbf_cut of boosted_dnn_fit_binning, else 0.9
+    "boosted_dnn_fit_binning": "/work/tharte/datasets/samples_vbf_boosted/other_group/1_16_24_aligned_cuts_two_signal_regions/dnn_fit_optimisation/dnn_fit_binning.json",
     # Need to activate only after I ran the signal_vs_bkg_score. Otherwise, it does not work...
     # "optimised_signal_cuts": {"txbb_c1": 0.95, "bdt_ggf_c1": -1, "txbb_vbf": 0.8, "bdt_vbf": -1, "txbb_c2a": 0.8, "bdt_ggf_c2b": -1, "bdt_ggf_bkg": -1},
-    "save_chunk": "root://t3dcachedb03.psi.ch:1094//pnfs/psi.ch/cms/trivcat/store/user/tharte/HH4b/1_16_23_boosted_dnn_fit_thierry_kfold_sigbkg_cdf_negweights_sig_bkg_rerun",
+    "save_chunk": "root://t3dcachedb03.psi.ch:1094//pnfs/psi.ch/cms/trivcat/store/user/tharte/HH4b/1_16_23_boosted_dnn_fit_thierry_kfold_sigbkg_cdf_negweights_sig_bkg_rerun_twosignalregions",
 } | onnx_model_dict

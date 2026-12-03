@@ -388,6 +388,30 @@ hh4b_boosted_category_65 = _boosted_category("hh4b_boosted_category_65", cuts_f.
 hh4b_boosted_category_09vbf = _boosted_category("hh4b_boosted_category_09vbf", cuts_f.hh4b_boosted_category_09vbf)
 
 
+def _boosted_dnn_fit_category(name, function):
+    """Categories of the DNN fit with a single ggF category (catdnnvbf, catdnnggf), see `boosted_single_ggf_cat`.
+
+    `vbf_score_cut` is the cut on the VBF score (VBFvsBKG) that separates the two categories (optimised with
+    scripts/optimise_boosted_categories.py --dnn-fit), `vbf_mjj_min` / `vbf_deta_min` optional VBF jet pair cuts (None: no cut, the categories only depend on the DNN score)."""
+    def make(score_suffix="", vbf_score_cut=0.9, vbf_mjj_min=None, vbf_deta_min=None):
+        return Cut(
+            name=name + score_suffix,
+            params={
+                "score_vbf": "sig_bkg_dnn_score_VBFvsBKG" + score_suffix,
+                "vbf_score_cut": float(vbf_score_cut),
+                "vbf_mjj_min": None if vbf_mjj_min is None else float(vbf_mjj_min),
+                "vbf_deta_min": None if vbf_deta_min is None else float(vbf_deta_min),
+            },
+            function=function,
+        )
+    make.__name__ = name
+    return make
+
+
+hh4b_boosted_category_dnnvbf = _boosted_dnn_fit_category("hh4b_boosted_category_dnnvbf", cuts_f.hh4b_boosted_category_dnnvbf)
+hh4b_boosted_category_dnnggf = _boosted_dnn_fit_category("hh4b_boosted_category_dnnggf", cuts_f.hh4b_boosted_category_dnnggf)
+
+
 hh4b_boosted_signal_region = Cut(
     name="hh4b_boosted_signal_region",
     params={
