@@ -10,6 +10,7 @@ from pocket_coffea.lib.cut_functions import (
 from pocket_coffea.lib.calibrators.common.common import JetsCalibrator, default_calibrators_sequence
 from utils_configs.custom_calibrators import JetsSoftdropMassFieldCalibrator
 from pocket_coffea.lib.weights.common.common import common_weights
+from omegaconf import OmegaConf
 from pocket_coffea.parameters import defaults
 from pocket_coffea.parameters.cuts import passthrough
 from pocket_coffea.parameters.histograms import *
@@ -60,6 +61,15 @@ parameters = defaults.merge_parameters_from_files(
     f"{localdir}/../HH4b_common/params/jets_calibration_regression_json.yaml",
     # f"{localdir}/../HH4b_common/params/jets_calibration_regression_json_onlyJEC.yaml",
     update=True,
+)
+
+# TXbb SF on ttbar: with the option txbb_sf_ttbar=False, SF_TXbb_fixed_multiple_wp (CustomWeights.py) returns 1
+# (nominal and up/down) for the samples starting with these prefixes
+OmegaConf.update(
+    parameters,
+    "txbb_sf_skip_samples",
+    [] if config_options_dict.get("txbb_sf_ttbar", True) else ["TTto"],
+    force_add=True,
 )
 
 config_options_dict["columns_exclude_weight_variations"] = ["lhe_scale", "lhe_pdf"]
@@ -373,7 +383,10 @@ for sample in sample_list:
 # Define the weights to apply
 bysample_bycategory_weight_dict = {}
 for sample in sample_list:
-    if "DATA" in sample:
+    # The morphing weight goes on data in the `*_postW` categories and, with `bkg_morphing_ttbar_postW`, also on the
+    # ttbar MC (on top of its MC weights), so that the morphed ttbar can be subtracted from the morphed data
+    # (build_datacards.py --subtract-morphed-ttbar, plot_2bMorphedvs4b.py --subtract-morphed-ttbar)
+    if "DATA" in sample or (config_options_dict.get("bkg_morphing_ttbar_postW", False) and sample.startswith("TTto")):
         bysample_bycategory_weight_dict[sample] = {"inclusive": [], "bycategory": {}}
         for category in categories_dict.keys():
             if "postW" in category:

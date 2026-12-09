@@ -189,9 +189,18 @@ parser.add_argument(
 parser.add_argument(
     "-mw",
     "--mask-large-weights",
+    action=argparse.BooleanOptionalAction,
+    help="Remove the events of the *_postW categories with NaN, large (w > 100) or negative weights from the plots "
+    "(default off: the negative morphing weights are kept, they are part of the estimate)",
+    default=False,
+)
+parser.add_argument(
+    "--subtract-morphed-ttbar",
     action="store_true",
-    help="Removes events with large weights from the plots (w>100)",
-    default=True,
+    default=False,
+    help="Boosted, *_TT plots: subtract the morphed ttbar MC (ttbar in the *_postW region, which carries the morphing weight "
+    "with the workflow option bkg_morphing_ttbar_postW) from the morphed data, and normalise the result to data - ttbar MC "
+    "of the target region, as build_datacards.py --subtract-morphed-ttbar",
 )
 parser.add_argument(
     "--morph-weight",

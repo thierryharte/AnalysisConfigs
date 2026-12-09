@@ -64,6 +64,11 @@ config_options_dict |= {
     },
     "txbb_cdf_max_wp": 3,
     "boosted_no_ggf_cat_cut": True,
+    # cat09vbf (removed from cat95/80/65): VBFvsBKG > boosted_vbf_score_cut, mjj > boosted_vbf_mjj_min,
+    # deta > boosted_vbf_deta_min (the options of catdnnvbf; None = no cut). 0.9 / 400 / 3.5 = the original cat09vbf
+    "boosted_vbf_score_cut": 0.9,
+    "boosted_vbf_mjj_min": 400.0,
+    "boosted_vbf_deta_min": 3.5,
     # Need to activate only after I ran the signal_vs_bkg_score. Otherwise, it does not work...
     # "optimised_signal_cuts": {"txbb_c1": 0.95, "bdt_ggf_c1": -1, "txbb_vbf": 0.8, "bdt_vbf": -1, "txbb_c2a": 0.8, "bdt_ggf_c2b": -1, "bdt_ggf_bkg": -1},
     "save_chunk": "root://t3dcachedb03.psi.ch:1094//pnfs/psi.ch/cms/trivcat/store/user/tharte/HH4b/1_16_23_boosted_dnn_fit_thierry_kfold_sigbkg_cdf_negweights_sig_bkg_rerun_txbbsf",

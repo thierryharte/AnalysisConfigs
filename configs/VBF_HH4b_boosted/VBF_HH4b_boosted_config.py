@@ -10,6 +10,7 @@ from pocket_coffea.lib.cut_functions import (
 from pocket_coffea.lib.calibrators.common.common import JetsCalibrator, default_calibrators_sequence
 from utils_configs.custom_calibrators import JetsSoftdropMassFieldCalibrator
 from pocket_coffea.lib.weights.common.common import common_weights
+from omegaconf import OmegaConf
 from pocket_coffea.parameters import defaults
 from pocket_coffea.parameters.cuts import passthrough
 from pocket_coffea.parameters.histograms import *
@@ -26,6 +27,7 @@ from configs.HH4b_common.config_files.configurator_tools import (
     define_categories,
     get_columns_list,
     get_variables_dict,
+    get_boosted_vbf_score_cut,
     with_fw_momenta_columns,
 )
 from configs.HH4b_common.custom_weights import (
@@ -67,6 +69,15 @@ parameters = defaults.merge_parameters_from_files(
     update=True,
 )
 
+# TXbb SF on ttbar: with the option txbb_sf_ttbar=False, SF_TXbb_fixed_multiple_wp (CustomWeights.py) returns 1
+# (nominal and up/down) for the samples starting with these prefixes
+OmegaConf.update(
+    parameters,
+    "txbb_sf_skip_samples",
+    [] if config_options_dict.get("txbb_sf_ttbar", True) else ["TTto"],
+    force_add=True,
+)
+
 config_options_dict["columns_exclude_weight_variations"] = ["lhe_scale", "lhe_pdf"]
 if config_options_dict["save_chunk"]:
     config_options_dict["dump_columns_as_arrays_per_chunk"] = config_options_dict[
@@ -91,6 +102,14 @@ variables_dict = get_variables_dict(
 FIT_VARIABLES = [
     "sig_bkg_dnn_score_VBFvsBKG",
     "sig_bkg_dnn_score_ggFvsBKG",
+    # optimised binning (boosted_dnn_fit_binning)
+    "sig_bkg_dnn_score_VBFvsBKG_transformed",
+    "sig_bkg_dnn_score_ggFvsBKG_transformed",
+    # optimised binning of the TXbb categories (boosted_no_ggf_cat_cut), one histogram per category
+    "sig_bkg_dnn_score_VBFvsBKG_transformed_cat09vbf",
+    "sig_bkg_dnn_score_ggFvsBKG_transformed_cat95",
+    "sig_bkg_dnn_score_ggFvsBKG_transformed_cat80",
+    "sig_bkg_dnn_score_ggFvsBKG_transformed_cat65",
     "SubLeadingHiggs_mass"
 ]
 # Every other variable: experimental variations only, no lhe_scale / lhe_pdf
@@ -231,6 +250,10 @@ categories_dict = define_categories(
     fit_sidebands=config_options_dict["boosted_fit_sidebands"],
     no_dnn_ggf_cat_cut=config_options_dict["boosted_no_ggf_cat_cut"],
     ef_bothhiggs_cut=config_options_dict["boosted_EF_bothHiggs_cut"],
+    single_ggf_cat=config_options_dict["boosted_single_ggf_cat"],
+    vbf_score_cut=get_boosted_vbf_score_cut(config_options_dict),
+    vbf_mjj_min=config_options_dict["boosted_vbf_mjj_min"],
+    vbf_deta_min=config_options_dict["boosted_vbf_deta_min"],
 )
 
 if BASELINE:
@@ -397,7 +420,10 @@ for sample in sample_list:
 # Define the weights to apply
 bysample_bycategory_weight_dict = {}
 for sample in sample_list:
-    if "DATA" in sample:
+    # The morphing weight goes on data in the `*_postW` categories and, with `bkg_morphing_ttbar_postW`, also on the
+    # ttbar MC (on top of its MC weights), so that the morphed ttbar can be subtracted from the morphed data
+    # (build_datacards.py --subtract-morphed-ttbar, plot_2bMorphedvs4b.py --subtract-morphed-ttbar)
+    if "DATA" in sample or (config_options_dict.get("bkg_morphing_ttbar_postW", False) and sample.startswith("TTto")):
         bysample_bycategory_weight_dict[sample] = {"inclusive": [], "bycategory": {}}
         for category in categories_dict.keys():
             if "postW" in category:
@@ -455,7 +481,7 @@ cfg = Configurator(
                 "sf_partonshower_fsr",
                 "lhe_scale",
                 "lhe_pdf",
-                # "sf_txbb_fixed_multiple_wp"
+                "sf_txbb_fixed_multiple_wp"
                 # "sf_trigger_prescale" / "trigger_scale_factor"
             ],
             "bycategory": {},
@@ -476,7 +502,7 @@ cfg = Configurator(
                     "sf_partonshower_fsr",
                     "lhe_scale",
                     "lhe_pdf",
-                    # "sf_txbb_fixed_multiple_wp",
+                    "sf_txbb_fixed_multiple_wp",
                     # "trigger_scale_factor"
                 ],
                 "bycategory": {},
@@ -486,8 +512,8 @@ cfg = Configurator(
         },
         "shape": {
             "common": {
-                # "inclusive": ["jet_calibration"]
-                "inclusive": []
+                "inclusive": ["jet_calibration"]
+                # "inclusive": []
                 },
             }
     },

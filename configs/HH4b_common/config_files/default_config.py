@@ -374,6 +374,15 @@ default_config_options_dict = {
     #               histograms and the `weight` column of the `*_postW` categories are the template weight; the training
     #               weight is neither evaluated nor saved (for the runs of the datacards)
     "bkg_morphing_weight_mode": "training",
+    # Apply the morphing weight of the `*_postW` categories also to the ttbar MC (TTto*), on top of its MC weights.
+    # The morphed ttbar is then the part of the morphed data that comes from ttbar, and can be subtracted from it:
+    # build_datacards.py --subtract-morphed-ttbar (needs this option, checked in config.json) and
+    # plot_2bMorphedvs4b.py --subtract-morphed-ttbar. Off: the ttbar MC in `*_postW` has its plain MC weight.
+    "bkg_morphing_ttbar_postW": False,
+    # Apply the TXbb working-point SF (sf_txbb_fixed_multiple_wp, derived for b/bb jets) also to the ttbar MC. False: SF = 1
+    # (nominal and up/down) for the TTto* samples, e.g. because their top-merged jets (hadronFlavour 5) are not what the
+    # SF was measured on. Only matters for the templates that apply the SF.
+    "txbb_sf_ttbar": True,
     # Size of the signal and control regions in the boosted topology
     "region_setting": "50GeV",
     # Boosted region definition either by the leading or subleading Higgs mass

@@ -515,13 +515,15 @@ def hh4b_boosted_category_3(events, params, **kwargs):
 
 
 def hh4b_boosted_category_09vbf(events, params, **kwargs):
-    bdt_vbf = events[params["score_vbf"]]
-    mjj = events["mjjJetGoodVBFGood"]
-    deta = events["detaJetGoodVBFGood"]
-    cat_mask = (
-            (mjj > 400) & (deta > 3.5) & (bdt_vbf > 0.9)
-            )
-    return cat_mask
+    """VBF category of the cat95/80/65/09vbf layout: VBF score > `vbf_score_cut`, mjj > `vbf_mjj_min`, deta > `vbf_deta_min`
+    (the same options as catdnnvbf: boosted_vbf_score_cut, boosted_vbf_mjj_min, boosted_vbf_deta_min; None: no cut).
+    The name keeps the historical cut 0.9 (with mjj > 400, deta > 3.5), the cut itself comes from the options."""
+    cat_mask = events[params["score_vbf"]] > params["vbf_score_cut"]
+    if params["vbf_mjj_min"] is not None:
+        cat_mask = cat_mask & (events["mjjJetGoodVBFGood"] > params["vbf_mjj_min"])
+    if params["vbf_deta_min"] is not None:
+        cat_mask = cat_mask & (events["detaJetGoodVBFGood"] > params["vbf_deta_min"])
+    return ak.fill_none(cat_mask, False)
 
 
 def hh4b_boosted_category_dnnvbf(events, params, **kwargs):

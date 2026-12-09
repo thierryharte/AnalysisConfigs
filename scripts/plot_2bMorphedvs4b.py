@@ -83,6 +83,9 @@ elif args.boosted:
             "control":    "boosted_control_region_B",
             "con_bkg_preW":  "boosted_control_sideband_region_A",
             "con_bkg_postW": "boosted_control_sideband_region_A_postW",
+            "ttbar":    "boosted_signal_ttbar_region_E",
+            "ttbar_bkg_preW":  "boosted_control_ttbar_region_F",
+            "ttbar_bkg_postW": "boosted_control_ttbar_region_F_postW",
         }
         if args.morphing_direction == "btag":
             sub_regions["sig_bkg_preW"] = "boosted_control_region_B"
@@ -105,6 +108,14 @@ elif args.boosted:
                     sub_regions["signal"] + "_TT",
                 ]
             ],
+            f"TTBar_TT_{args.region_suffix}": [
+                [
+                    sub_regions["ttbar"],
+                    sub_regions["ttbar_bkg_postW"],
+                    sub_regions["ttbar_bkg_preW"],
+                    sub_regions["ttbar"] + "_TT",
+                ]
+            ],
             f"CR{args.region_suffix}": [
                 [
                     sub_regions["control"],
@@ -118,7 +129,14 @@ elif args.boosted:
                     sub_regions["sig_bkg_postW"],
                     sub_regions["sig_bkg_preW"],
                 ]
-            ]
+            ],
+            f"TTBar_{args.region_suffix}": [
+                [
+                    sub_regions["ttbar"],
+                    sub_regions["ttbar_bkg_postW"],
+                    sub_regions["ttbar_bkg_preW"],
+                ]
+            ],
         }
     else:
         sub_regions = {
@@ -258,6 +276,14 @@ if args.test:
         ],
     }
 
+
+if args.boosted and args.subtract_morphed_ttbar:
+    # *_TT plots: 5th entry = the ttbar MC in the *_postW region (with the morphing weight, workflow option
+    # bkg_morphing_ttbar_postW), subtracted from the morphed data (entry 1) in plot_single_var_from_columns
+    for cats_name, cat_lists in cat_dict.items():
+        if "TT" in cats_name:
+            for cat_list in cat_lists:
+                cat_list.append(cat_list[1] + "_TT")
 
 color_list_orig = [[("black",), ("blue", "dodgerblue"), ("red",)]]
 color_list_spread = [[("red", "red")] + [("green",)] * 20 + [("orange",)] + [("blue",)]]
@@ -583,7 +609,21 @@ def plot_single_var_from_columns(
 
     for k, cat_list in enumerate(cat_lists):
         hist_1d_dict = {}
+        col_sub = weights_sub = None
+        if "TT" in cats_name and len(cat_list) > 4:
+            # --subtract-morphed-ttbar: morphed ttbar MC of the *_postW region, subtracted from the morphed data (i == 1)
+            weights_sub = weight_dict[cat_list[4]]
+            col_sub = col_dict[cat_list[4]]
+            mask_sub = (col_sub != PAD_VALUE) & (np.abs(weights_sub) < np.inf)
+            if args.mask_large_weights:
+                # the same mask as for the morphed data
+                mask_sub &= ~(np.isnan(weights_sub) | (weights_sub > 100) | (weights_sub < 0))
+            weights_sub = weights_sub[mask_sub]
+            col_sub = col_sub[mask_sub]
         for i, cat in enumerate(cat_list):
+            if "TT" in cats_name and i == 4:
+                # handled together with the morphed data (i == 1)
+                continue
 
             if "SPREAD" in cats_name:
                 if "SPREAD" in cat and i == 1:
@@ -652,9 +692,10 @@ def plot_single_var_from_columns(
                     w_tt = weight_dict[cat_list[3]]
                     c_tt = col_dict[cat_list[3]]
                     m_tt = (c_tt != PAD_VALUE) & (np.abs(w_tt) < np.inf)
+                    # with --subtract-morphed-ttbar the estimate is morphed data - morphed ttbar
                     norm_factor_den = (
                         weights_num.sum() - w_tt[m_tt].sum()
-                    ) / weights_den.sum()
+                    ) / (weights_den.sum() - (weights_sub.sum() if weights_sub is not None else 0.0))
                 else:
                     norm_factor_den = 1.0
             elif args.normalisation == "num_events":
@@ -729,6 +770,15 @@ def plot_single_var_from_columns(
 
             histo = Hist.new.Var(bins, name=var, flow=False).Weight()
             histo.fill(col_den, weight=weights_den)
+            if "TT" in cats_name and i == 1 and weights_sub is not None:
+                # subtract the morphed ttbar, with the same normalisation (events outside the bins are dropped, as for the data)
+                histo_sub = Hist.new.Var(bins, name=var, flow=False).Weight()
+                histo_sub.fill(col_sub, weight=weights_sub * norm_factor_den)
+                view, view_sub = histo.view(), histo_sub.view()
+                view["value"] -= view_sub["value"]
+                view["variance"] += view_sub["variance"]
+                print(f"Subtracted morphed ttbar {cat_list[4]} from {cat}: {histo_sub.sum().value:.2f} of "
+                      f"{histo.sum().value + histo_sub.sum().value:.2f}")
 
             # Store into dict expected by cms_plotter
             if "SPREAD" in cats_name:

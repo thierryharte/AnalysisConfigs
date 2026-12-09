@@ -21,6 +21,8 @@ from configs.HH4b_common.config_files.variables_dict import (
     get_variables_dict_sig_bkg_score,
     get_variables_dict_dnn_fit_transformed,
     DNN_FIT_CATEGORY_SCORES,
+    DNN_FIT_CATEGORY_LAYOUTS,
+    DNN_FIT_VBF_CATEGORIES,
 )
 
 
@@ -90,7 +92,13 @@ def get_variables_dict(
         if BOOSTED and config_options_dict.get("boosted_dnn_fit_binning"):
             # Optimised binning of the DNN fit: "transformed" (variable-width) copies of the fit score histograms
             binning = load_dnn_fit_binning(config_options_dict["boosted_dnn_fit_binning"])
-            print(f"DNN fit binning: {binning['edges']}")
+            # the binning must be of the categories of the run
+            run_layout = ("single_ggf" if config_options_dict.get("boosted_single_ggf_cat")
+                          else "txbb" if config_options_dict.get("boosted_no_ggf_cat_cut") else None)
+            if binning["layout"] != run_layout:
+                raise ValueError(f"boosted_dnn_fit_binning has the categories {sorted(binning['edges'])} (layout {binning['layout']}), "
+                                 f"but the run has the layout {run_layout} (boosted_single_ggf_cat / boosted_no_ggf_cat_cut)")
+            print(f"DNN fit binning ({binning['layout']}): {binning['edges']}")
             variables_dict.update(get_variables_dict_dnn_fit_transformed(binning["edges"]))
     # Sort of lazy implementation. If neither SPANet nor RUN2 are active, no variables are saved.
     if (BOOSTED) and (not SPANET) and (not RUN2):
@@ -313,23 +321,28 @@ def txbb_wp_bins(region_setting, txbb_cdf_max_wp=0):
 
 
 def load_dnn_fit_binning(binning):
-    """Binning of the boosted DNN fit with a single ggF category (option `boosted_dnn_fit_binning`).
+    """Binning of the boosted DNN fit (option `boosted_dnn_fit_binning`), single ggF category or TXbb categories.
 
     `binning`: path to the binning.json written by scripts/optimise_boosted_categories.py --dnn-fit, or a dict with the same
-    keys: {"vbf_cut": VBF score cut (optional), "edges": {"catdnnvbf": [...], "catdnnggf": [...]}}.
-    Returns {"vbf_cut": float or None, "edges": {category: [edges]}}."""
+    keys: {"vbf_cut": VBF score cut (optional), "edges": {"catdnnvbf": [...], "catdnnggf": [...]}} or
+    {..., "edges": {"cat09vbf": [...], "cat95": [...], "cat80": [...], "cat65": [...]}}, optionally
+    "vbf_kinematic_cuts": {"mjj_min", "deta_min"} of the VBF category.
+    Returns {"vbf_cut": float or None, "edges": {category: [edges]}, "vbf_kinematic_cuts": dict or None}."""
     if isinstance(binning, str):
         with open(binning) as f:
             binning = json.load(f)
     if "edges" not in binning:
         raise ValueError(f"DNN fit binning: no 'edges' in {sorted(binning)}")
-    unknown = set(binning["edges"]) - set(DNN_FIT_CATEGORY_SCORES)
-    if unknown:
-        raise ValueError(f"DNN fit binning: unknown categories {sorted(unknown)}, expected {sorted(DNN_FIT_CATEGORY_SCORES)}")
+    layouts = [name for name, cats in DNN_FIT_CATEGORY_LAYOUTS.items() if set(binning["edges"]) <= set(cats)]
+    if not layouts:
+        raise ValueError(f"DNN fit binning: categories {sorted(binning['edges'])} are not all of one layout "
+                         f"{ {k: sorted(v) for k, v in DNN_FIT_CATEGORY_LAYOUTS.items()} }")
     vbf_cut = binning.get("vbf_cut")
-    if vbf_cut is not None and "catdnnvbf" in binning["edges"] and abs(binning["edges"]["catdnnvbf"][0] - vbf_cut) > 1e-6:
-        raise ValueError(f"DNN fit binning: the catdnnvbf edges start at {binning['edges']['catdnnvbf'][0]}, not at the VBF cut {vbf_cut}")
-    return {"vbf_cut": None if vbf_cut is None else float(vbf_cut), "edges": {c: [float(e) for e in v] for c, v in binning["edges"].items()}}
+    for vbf_cat in DNN_FIT_VBF_CATEGORIES:
+        if vbf_cut is not None and vbf_cat in binning["edges"] and abs(binning["edges"][vbf_cat][0] - vbf_cut) > 1e-6:
+            raise ValueError(f"DNN fit binning: the {vbf_cat} edges start at {binning['edges'][vbf_cat][0]}, not at the VBF cut {vbf_cut}")
+    return {"vbf_cut": None if vbf_cut is None else float(vbf_cut), "edges": {c: [float(e) for e in v] for c, v in binning["edges"].items()},
+            "layout": layouts[0], "vbf_kinematic_cuts": binning.get("vbf_kinematic_cuts")}
 
 
 def get_boosted_vbf_score_cut(config_options_dict):
@@ -342,6 +355,14 @@ def get_boosted_vbf_score_cut(config_options_dict):
         raise ValueError(f"boosted_vbf_score_cut = {cut} differs from the VBF cut {binning_cut} of boosted_dnn_fit_binning")
     if cut is None:
         cut = binning_cut if binning_cut is not None else 0.9
+    if binning:
+        # the binning was optimised with VBF jet pair cuts: they must be the ones of the run (None = no cut)
+        kinematic = load_dnn_fit_binning(binning).get("vbf_kinematic_cuts")
+        if kinematic is not None:
+            for key, option in (("mjj_min", "boosted_vbf_mjj_min"), ("deta_min", "boosted_vbf_deta_min")):
+                optimised, run = kinematic.get(key), config_options_dict.get(option)
+                if (optimised is None) != (run is None) or (optimised is not None and abs(optimised - run) > 1e-6):
+                    raise ValueError(f"{option} = {run} differs from the {key} = {optimised} the boosted_dnn_fit_binning was optimised with")
     return float(cut)
 
 
@@ -423,14 +444,17 @@ def define_single_category(category_name, wide_cr=False, ggf_vbf_threshold=False
             cut_list.append(cuts.hh4b_boosted_category_3(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
         elif "catqcd" in category_name:
             cut_list.append(cuts.hh4b_boosted_background(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
+        # cat09vbf (and its removal from cat95/80/65): the same VBF options as catdnnvbf (boosted_vbf_score_cut,
+        # boosted_vbf_mjj_min, boosted_vbf_deta_min; None = no mjj / deta cut)
+        vbf09_kwargs = dict(vbf_score_cut=vbf_score_cut, vbf_mjj_min=vbf_mjj_min, vbf_deta_min=vbf_deta_min)
         if "cat95" in category_name:
-            cut_list.append(cuts.hh4b_boosted_category_95(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
+            cut_list.append(cuts.hh4b_boosted_category_95(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp, **vbf09_kwargs))
         if "cat80" in category_name:
-            cut_list.append(cuts.hh4b_boosted_category_80(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
+            cut_list.append(cuts.hh4b_boosted_category_80(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp, **vbf09_kwargs))
         if "cat65" in category_name:
-            cut_list.append(cuts.hh4b_boosted_category_65(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
+            cut_list.append(cuts.hh4b_boosted_category_65(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp, **vbf09_kwargs))
         if "cat09vbf" in category_name:
-            cut_list.append(cuts.hh4b_boosted_category_09vbf(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp))
+            cut_list.append(cuts.hh4b_boosted_category_09vbf(region_setting=region_setting, optimised_cuts=optimised_cuts, no_dnn_ggf_cat_cut=no_dnn_ggf_cat_cut, score_suffix=score_suffix, txbb_cdf_max_wp=txbb_cdf_max_wp, **vbf09_kwargs))
         dnn_fit_kwargs = dict(score_suffix=score_suffix, vbf_score_cut=vbf_score_cut, vbf_mjj_min=vbf_mjj_min, vbf_deta_min=vbf_deta_min)
         if "catdnnvbf" in category_name:
             cut_list.append(cuts.hh4b_boosted_category_dnnvbf(**dnn_fit_kwargs))
@@ -613,6 +637,7 @@ def define_categories(
             categories_dict |= define_single_category("boosted_signal_ttbar_region_E", **region_kwargs)
             if bkg_morphing_dnn:
                 categories_dict |= define_single_category("boosted_control_ttbar_region_F_postW", **region_kwargs)
+                categories_dict |= define_single_category("boosted_control_ttbar_region_F", **region_kwargs)
             if signal_categories:
                 for cat in subcats:
                     categories_dict |= define_single_category(f"boosted_signal_sideband_region_C_{cat}", score_suffix="_qcdsb", **region_kwargs)

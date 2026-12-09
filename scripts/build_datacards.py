@@ -175,14 +175,15 @@ parser.add_argument(
     "--transformed",
     action="store_true",
     default=False,
-    help="With --single-ggf: fit the variable-width histograms sig_bkg_dnn_score_*vsBKG_transformed (optimised binning, "
-         "workflow option boosted_dnn_fit_binning) instead of the fine ones",
+    help="With --single-ggf: fit the variable-width histograms sig_bkg_dnn_score_*vsBKG_transformed, with -ndnn the "
+         "per-category ones sig_bkg_dnn_score_*vsBKG_transformed_<cat> (optimised binning, workflow option "
+         "boosted_dnn_fit_binning) instead of the fine ones",
 )
 parser.add_argument(
     "--vbf-cut",
     type=float,
     default=None,
-    help="With --single-ggf and the fine histograms: lower end of the catdnnvbf fit range. Default: the VBF cut of the input "
+    help="With --single-ggf / -ndnn and the fine histograms: lower end of the catdnnvbf / cat09vbf fit range. Default: the VBF cut of the input "
          "(config.json: boosted_vbf_score_cut, else the vbf_cut of boosted_dnn_fit_binning, else 0.9)",
 )
 parser.add_argument(
@@ -202,7 +203,7 @@ parser.add_argument(
 parser.add_argument(
     "-mt",
     "--merge-ttbar",
-    choices=["none", "all", "cat12"],
+    choices=["none", "all", "cat12", "ggfvsvbf"],
     default="none",
     help="Grouping of the ttbar rateParams (with --rate-params): 'none' (default) = one rate_ttbar_<cat> per "
          "category, 'all' = a single rate_ttbar for all categories, 'cat12' = cat1 and cat2 share rate_ttbar_cat12, "
@@ -211,7 +212,7 @@ parser.add_argument(
 parser.add_argument(
     "-mq",
     "--merge-qcd",
-    choices=["none", "all", "cat12"],
+    choices=["none", "all", "cat12", "ggfvsvbf"],
     default="none",
     help="Grouping of the QCD rateParams (with --rate-params), as --merge-ttbar: 'none' (default) = one rate_QCD_<cat> per "
          "category, 'all' = a single rate_QCD for all categories, 'cat12' = cat1 and cat2 share rate_QCD_cat12",
@@ -228,12 +229,12 @@ parser.add_argument(
 parser.add_argument(
     "-mts",
     "--merge-ttsb",
-    action="store_true",
+    choices=["all", "none", "ggfvsvbf"],
+    default="none",
     help="With --fit-sidebands: a single one-bin ttbar sideband card (HH4b_ttsb_merged, E/F summed over all "
          "categories) instead of one per category. Meant to be used with --merge-ttbar all (one rate_ttbar). "
          "Per-category rateParams (e.g. rate_QCD_<cat>) enter the merged card as a formula rateParam, "
          "sum_c f_c * rate_<cat>, with f_c the yield fraction of category c in the merged sideband.",
-    default=False,
 )
 parser.add_argument(
     "--require-template-weight",
@@ -260,6 +261,16 @@ parser.add_argument(
          "<name>_negative, which enters with minus the same rateParam. --no-split-negative-bins: the bins are clipped to 0",
 )
 parser.add_argument(
+    "--subtract-morphed-ttbar",
+    action=argparse.BooleanOptionalAction,
+    default=False,
+    help="Subtract the morphed ttbar MC from the data-driven background: QCD = k * (sum_data w - sum_ttbar w * w_MC) in the "
+         "source region (B / A / F _postW), and in the normalisation k = (data_C - ttbar_C) / (sum_data w - sum_ttbar w * w_MC)(A_postW). "
+         "Needs an input produced with the workflow option bkg_morphing_ttbar_postW=True (the ttbar MC in *_postW carries the "
+         "morphing weight; checked in config.json). Use it when the ttbar fraction of the source region differs from the one the "
+         "morphing was trained on (e.g. F, at the top peak)",
+)
+parser.add_argument(
     "--thu-hh",
     action="store_true",
     default=False,
@@ -278,8 +289,8 @@ parser.add_argument(
 )
 
 args = parser.parse_args()
-if args.transformed and not args.single_ggf:
-    parser.error("--transformed needs --single-ggf")
+if args.transformed and not (args.single_ggf or args.no_dnn_cuts):
+    parser.error("--transformed needs --single-ggf or -ndnn")
 if args.single_ggf and not args.boosted:
     parser.error("--single-ggf is only implemented for the boosted analysis (--boosted)")
 if args.require_template_weight is None:
@@ -294,13 +305,16 @@ if (args.fit_sidebands or args.rate_params) and not args.boosted:
     parser.error("--fit-sidebands / --rate-params are only implemented for the boosted analysis (--boosted)")
 if (args.merge_qcd != "none" or args.merge_ttbar != "none") and not args.rate_params:
     parser.error("--merge-qcd / --merge-ttbar need --rate-params (or --fit-sidebands)")
-if args.merge_ttsb and not args.fit_sidebands:
+if args.merge_ttsb != "none" and not args.fit_sidebands:
     parser.error("--merge-ttsb needs --fit-sidebands")
-if args.merge_ttsb and args.merge_ttbar != "all":
+if args.merge_ttsb != "none" and args.merge_ttbar != "all":
     logging.warning("--merge-ttsb without --merge-ttbar all: the merged ttbar sideband only constrains a "
                     "yield-weighted sum of the per-category ttbar rateParams")
 if args.fit_range is not None and args.fit_range[0] >= args.fit_range[1]:
     parser.error(f"--fit-range: LOW must be smaller than HIGH, got {args.fit_range}")
+if args.subtract_morphed_ttbar and args.clip_negative_bins:
+    parser.error("--subtract-morphed-ttbar subtracts the morphed ttbar from a single data (era) histogram: "
+                 "not with --clip-negative-bins, which clips every era histogram separately")
 if args.single_bin:
     args.nbins = 1
 # --flat-signal: the binning is flat in the SM VBF signal in the categories with "vbf" in their name, in the SM ggF signal otherwise
@@ -340,6 +354,19 @@ LHE_SCALE_VARIATIONS = [f"lhe_scale_{var}{shift}" for var in ("muR", "muF", "muR
 LHE_PDF_EIGENVECTORS = [f"lhe_pdf_eigenvector{i}Up" for i in range(1, 101)]
 
 input_dir = os.path.dirname(f"{args.input_data[0]}/")
+
+if args.subtract_morphed_ttbar:
+    # Without the option, the ttbar MC in *_postW has its plain MC weight: subtracting it would be wrong, silently
+    # input_dir is the coffea file itself with -i <dir>/output_all.coffea
+    config_json = os.path.join(input_dir if os.path.isdir(input_dir) else (os.path.dirname(input_dir) or "."), "config.json")
+    try:
+        with open(config_json) as f:
+            ttbar_postW = json.load(f)["workflow"]["workflow_options"].get("bkg_morphing_ttbar_postW", False)
+    except (OSError, KeyError) as e:
+        raise RuntimeError(f"--subtract-morphed-ttbar: cannot read the workflow options from {config_json} ({e!r})")
+    if not ttbar_postW:
+        raise RuntimeError("--subtract-morphed-ttbar needs an input produced with the workflow option "
+                           "bkg_morphing_ttbar_postW=True (morphing weight on the ttbar MC in *_postW)")
 
 if not os.path.exists(args.output):
     os.makedirs(args.output)
@@ -425,6 +452,12 @@ if args.boosted:
         logging.info(f"Single ggF category: {region_name_list}, fit range of catdnnvbf {vbf_fit_range}")
     elif args.no_dnn_cuts:
         region_name_list = ["cat09vbf", "cat95", "cat80", "cat65"]
+        # --transformed: the variable-width histograms of each category, sig_bkg_dnn_score_*vsBKG_transformed_<cat>
+        # (workflow option boosted_dnn_fit_binning); they start at the VBF cut, so no fit range is needed
+        dnn_fit_suffix = "_transformed" if args.transformed else ""
+        # cat09vbf, fine histograms: VBF score > boosted_vbf_score_cut of the run (0.9 for older runs), fit in (cut, 1]
+        vbf_fit_range = None if args.transformed else (input_vbf_score_cut(), 1.0)
+        logging.info(f"cat09vbf fit range {vbf_fit_range}")
     else:
         region_name_list = ["catvbf", "cat1", "cat2", "cat3"]
     sig_region_name = []
@@ -443,10 +476,9 @@ if args.boosted:
         if args.single_ggf:
             fit_var = ("sig_bkg_dnn_score_VBFvsBKG" if "vbf" in name else "sig_bkg_dnn_score_ggFvsBKG") + dnn_fit_suffix
         elif args.no_dnn_cuts:
-            if "vbf" in name:
-                fit_var = "sig_bkg_dnn_score_VBFvsBKG"
-            else:
-                fit_var = "sig_bkg_dnn_score_ggFvsBKG"
+            fit_var = "sig_bkg_dnn_score_VBFvsBKG" if "vbf" in name else "sig_bkg_dnn_score_ggFvsBKG"
+            if args.transformed:
+                fit_var += f"{dnn_fit_suffix}_{name}"
         else:
             fit_var = "SubLeadingHiggsMass"
         region_definitions[f"HH4b_merged_{name}"] = {
@@ -458,7 +490,7 @@ if args.boosted:
         region_info[f"HH4b_merged_{name}"] = {
                 "kind": "SR", "category": name,
                 "fit_range": (vbf_fit_range if "vbf" in name else args.fit_range) if args.single_ggf
-                             else (0.9, 1.0) if (args.no_dnn_cuts and "vbf" in name) else args.fit_range,
+                             else vbf_fit_range if (args.no_dnn_cuts and "vbf" in name) else args.fit_range,
                 }
         if args.fit_sidebands:
             # One-bin sideband cards (rebinned to a single bin below)
@@ -469,7 +501,7 @@ if args.boosted:
                     **norm_regions,
                     }
             region_info[f"HH4b_qcdsb_{name}"] = {"kind": "QCDsb", "category": name}
-            if args.merge_ttsb:
+            if args.merge_ttsb == "all" or (args.merge_ttsb == "ggfvsvbf" and "vbf" not in name):
                 ttsb_to_merge.append((name, fit_var))
             else:
                 region_definitions[f"HH4b_ttsb_{name}"] = {
@@ -485,7 +517,7 @@ if args.boosted:
     if ttsb_to_merge:
         fit_vars = [fit_var for _, fit_var in ttsb_to_merge]
         fit_var = max(fit_vars, key=fit_vars.count)
-        merged_cat = "merged"
+        merged_cat = "merged" if ttsb_to_merge == "all" else "merged_ggf"
         components = [(name, f"boosted_signal_ttbar_region_E_{name}", f"boosted_control_ttbar_region_F_{name}_postW")
                       for name, _ in ttsb_to_merge]
         region_definitions[f"HH4b_ttsb_{merged_cat}"] = {
@@ -838,7 +870,7 @@ def sum_nested(entries):
     return sum(entries[1:], copy.deepcopy(entries[0]))
 
 
-def compute_norm_factor(histograms, num_label, denom_label, mc_bkg_datasets=()):
+def compute_norm_factor(histograms, num_label, denom_label, mc_bkg_datasets=(), subtract_denom_mc=False):
     """Global normalisation factor (sum(data, num_label) - sum(MC bkg, num_label)) / sum(data, denom_label).
 
     The reweighted data in denom_label only estimates the data-driven (QCD) part, so the MC backgrounds
@@ -846,6 +878,8 @@ def compute_norm_factor(histograms, num_label, denom_label, mc_bkg_datasets=()):
 
     :param histograms: histograms of a single variable, layout {sample: {dataset: hist}}
     :param mc_bkg_datasets: MC background datasets subtracted from the data in num_label
+    :param subtract_denom_mc: also subtract the MC backgrounds in denom_label (--subtract-morphed-ttbar: there the MC in
+        the *_postW region carries the morphing weight, so it is the morphed ttbar contained in the morphed data)
 
     Returns the factor and its relative statistical uncertainty (from the data in both regions
     and the MC background statistics, added in quadrature).
@@ -853,12 +887,17 @@ def compute_norm_factor(histograms, num_label, denom_label, mc_bkg_datasets=()):
     sum_num = var_num = 0.0
     sum_mc = var_mc = 0.0
     sum_denom = var_denom = 0.0
+    sum_mc_denom = var_mc_denom = 0.0
     for datasets in histograms.values():
         for dataset, histogram in datasets.items():
             if dataset in mc_bkg_datasets:
                 value, variance = summed_yield(histogram, num_label)
                 sum_mc += value
                 var_mc += variance
+                if subtract_denom_mc:
+                    value, variance = summed_yield(histogram, denom_label)
+                    sum_mc_denom += value
+                    var_mc_denom += variance
                 continue
             if "DATA" not in dataset or dataset.endswith("_background"):
                 continue
@@ -872,10 +911,14 @@ def compute_norm_factor(histograms, num_label, denom_label, mc_bkg_datasets=()):
         raise ValueError(f"No data events in normalisation region {denom_label!r}")
     if sum_num - sum_mc <= 0:
         raise ValueError(f"Non-positive data - MC bkg in normalisation region {num_label!r}: {sum_num} - {sum_mc}")
-    factor = (sum_num - sum_mc) / sum_denom
-    rel_unc = np.sqrt((var_num + var_mc) / (sum_num - sum_mc)**2 + var_denom / sum_denom**2)
-    logger.info(f"Normalisation factor ({num_label} - MC bkg) / {denom_label} = ({sum_num} - {sum_mc}) / {sum_denom} = {factor:.5f} "
-                f"+- {rel_unc:.2%} (stat.)")
+    denom = sum_denom - sum_mc_denom
+    if denom <= 0:
+        raise ValueError(f"Non-positive data - morphed MC bkg in normalisation region {denom_label!r}: {sum_denom} - {sum_mc_denom}")
+    factor = (sum_num - sum_mc) / denom
+    rel_unc = np.sqrt((var_num + var_mc) / (sum_num - sum_mc)**2 + (var_denom + var_mc_denom) / denom**2)
+    logger.info(f"Normalisation factor ({num_label} - MC bkg) / ({denom_label}"
+                + (" - morphed MC bkg" if subtract_denom_mc else "")
+                + f") = ({sum_num} - {sum_mc}) / ({sum_denom} - {sum_mc_denom}) = {factor:.5f} +- {rel_unc:.2%} (stat.)")
     return factor, rel_unc
 
 
@@ -1003,7 +1046,61 @@ def check_background_negative_bins(variable_hists, cat_name, clip=False):
         + (" [per-dataset negative bins clipped to 0]" if clip else "")
     )
     if total.sum() <= 0:
-        raise ValueError(f"The data-driven background of {cat_name} has a non-positive integral ({total.sum():.4g})")
+        message = f"The data-driven background of {cat_name} has a non-positive integral ({total.sum():.4g})"
+        # After --subtract-morphed-ttbar this can be the result (no QCD left, e.g. in the ttbar sideband): with
+        # --split-negative-bins the negative part enters the card as <name>_negative, only the total has to be positive
+        if args.subtract_morphed_ttbar and args.split_negative_bins and args.rate_params:
+            logger.warning(f"{message}, after the subtraction of the morphed ttbar: kept (negative part as <name>_negative)")
+        else:
+            raise ValueError(message)
+
+
+def subtract_morphed_mc(variable_hists, cat_name, bkg_regions, mc_datasets, target_dataset, scale):
+    """Subtract the morphed MC backgrounds (ttbar in the *_postW regions `bkg_regions`, which carries the morphing
+    weight with bkg_morphing_ttbar_postW), scaled by the normalisation factor `scale`, from the data-driven background
+    of the category `cat_name` (--subtract-morphed-ttbar):
+
+        QCD(cat_name) = scale * (sum_data w - sum_MC w * w_MC)(bkg_regions)
+
+    The data-driven background is a sum over the data (era) datasets: the whole subtraction goes into the histogram of
+    `target_dataset` (only the sum enters the datacard). Nominal only (the data-driven background has no variations);
+    the MC statistical variance is added. Returns the subtracted yield and the data-driven yield before the subtraction.
+    """
+    target = next((datasets[target_dataset] for datasets in variable_hists.values() if target_dataset in datasets), None)
+    if target is None:
+        raise KeyError(f"Data-driven background dataset {target_dataset} not found")
+    total = None
+    for datasets in variable_hists.values():
+        for dataset, histogram in datasets.items():
+            if dataset not in mc_datasets:
+                continue
+            for label in bkg_regions:
+                selection = {"cat": label}
+                if "variation" in histogram.axes.name:
+                    selection["variation"] = "nominal"
+                values = fold_flow(histogram[selection]).view(flow=True)
+                if total is None:
+                    total = values.copy()
+                else:
+                    for field in ("value", "variance"):
+                        total[field] += values[field]
+    if total is None:
+        logger.warning(f"{cat_name}: no MC background found to subtract from the data-driven background")
+        return 0.0, None
+    index = [slice(None)] * target.ndim
+    names = list(target.axes.name)
+    index[names.index("cat")] = target.axes["cat"].index(cat_name)
+    index[names.index("variation")] = target.axes["variation"].index("nominal")
+    view = target.view(flow=True)[tuple(index)]  # basic indexing: a view into the target histogram
+    if view.shape != total.shape:
+        raise ValueError(f"{cat_name}: shape of the morphed MC {total.shape} does not match the data-driven background {view.shape}")
+    before = sum(
+        datasets[d][{"cat": cat_name, "variation": "nominal"}].sum(flow=True).value
+        for datasets in variable_hists.values() for d in datasets if d.endswith("_background")
+    )
+    view["value"] -= scale * total["value"]
+    view["variance"] += scale**2 * total["variance"]
+    return scale * total["value"].sum(), before
 
 
 def create_new_region(coffea_file, cat_name, sig_region_name, bkg_region_name, fit_variable, sig_control_region_name, bkg_control_region_name):
@@ -1033,9 +1130,14 @@ def create_new_region(coffea_file, cat_name, sig_region_name, bkg_region_name, f
     # One global factor (from the fit variable, flow included) for all eras and variables
     mc_bkg_datasets = [d for datasets in sig_bkg_dict["background"].values() for d in datasets if "DATA" not in d]
     if args.separate_normalisation:
-        norm_factor, norm_rel_unc = compute_norm_factor(coffea_file["variables"][fit_variable], sig_region_name, bkg_region_name, mc_bkg_datasets)
+        norm_factor, norm_rel_unc = compute_norm_factor(coffea_file["variables"][fit_variable], sig_region_name, bkg_region_name, mc_bkg_datasets,
+                                                        subtract_denom_mc=args.subtract_morphed_ttbar)
     else:
-        norm_factor, norm_rel_unc = compute_norm_factor(coffea_file["variables"][fit_variable], sig_control_region_name, bkg_control_region_name, mc_bkg_datasets)
+        norm_factor, norm_rel_unc = compute_norm_factor(coffea_file["variables"][fit_variable], sig_control_region_name, bkg_control_region_name, mc_bkg_datasets,
+                                                        subtract_denom_mc=args.subtract_morphed_ttbar)
+    # --subtract-morphed-ttbar: the morphed ttbar is subtracted from the background of the first data dataset
+    data_driven_datasets = [d if d.endswith("_background") else f"{d}_background"
+                            for datasets in sig_bkg_dict["background"].values() for d in datasets if "DATA" in d]
     for column in coffea_file["variables"].keys():
         sample_list = [s for s in coffea_file["variables"][column] if not s.endswith("_background")]
         for sample in sample_list:
@@ -1049,6 +1151,12 @@ def create_new_region(coffea_file, cat_name, sig_region_name, bkg_region_name, f
                     base = coffea_file["variables"][column].get(bkg_sample, {}).get(bkg_dataset, histogram)
                     coffea_file["variables"][column].setdefault(bkg_sample, {})[bkg_dataset] = duplicate_category(
                         base, bkg_region_name, cat_name, axis=0, scale=norm_factor)
+        if args.subtract_morphed_ttbar:
+            subtracted, before = subtract_morphed_mc(coffea_file["variables"][column], cat_name, bkg_regions, mc_bkg_datasets,
+                                                     data_driven_datasets[0], norm_factor)
+            if column == fit_variable and before is not None:
+                logger.info(f"{cat_name}: data-driven background {before:.2f} - morphed ttbar {subtracted:.2f} "
+                            f"= {before - subtracted:.2f} ({subtracted / before:.1%} subtracted)")
     check_background_negative_bins(coffea_file["variables"][fit_variable], cat_name, clip=args.clip_negative_bins)
     # == datasets_metadata : by_datataking_period ==
     for period, entries in coffea_file["datasets_metadata"]["by_datataking_period"].items():
@@ -1190,6 +1298,11 @@ def grouped_rate_param_name(process, category, grouping):
         return f"rate_{process}"
     if grouping == "cat12" and category in ("cat1", "cat2"):
         return f"rate_{process}_cat12"
+    if grouping == "ggfvsvbf" and "vbf" in category:
+        return f"rate_{process}_vbf"
+    if grouping == "ggfvsvbf" and "vbf" not in category:
+        return f"rate_{process}_ggf"
+
     return f"rate_{process}_{category}"
 
 
@@ -1342,8 +1455,10 @@ if __name__ == "__main__":
         # -- Histograms --
         histograms_dict = {}
         for key, sob_hist in coffea_file["variables"].items():
-            # the fine fit variable also matches its "_transformed" (variable-width) copy: take only the one asked for
-            if value["fit_variable"] in key and ("_transformed" in value["fit_variable"] or not key.endswith("_transformed")):
+            # the fine fit variable also matches its "_transformed" (variable-width) copies (one per category with -ndnn):
+            # a transformed fit variable only matches itself, a fine one never a transformed histogram
+            if ("_transformed" in value["fit_variable"] and key == value["fit_variable"]) or (
+                    "_transformed" not in value["fit_variable"] and value["fit_variable"] in key and "_transformed" not in key):
                 # Range of the fit variable, per region (region_info): the signal regions and the shape sidebands with the
                 # same fit variable, never the one-bin sidebands (only their yield enters) nor TTbarQCDDiscriminant
                 fit_range = region_info[region_name].get("fit_range")

@@ -48,6 +48,22 @@ limit x (1 + mean inflation). Cut scan: at --scan-epsilon, corrected with --scan
 --epsilons with --bootstrap copies, chosen = the largest epsilon whose corrected F is within --tolerance of the best one.
 Output: dnn_fit_binning.json ({"vbf_cut", "edges": {catdnnvbf, catdnnggf}, ...}, to be given to the config option
 boosted_dnn_fit_binning), dnn_fit_cut_scan.png, dnn_fit_epsilon_scan.png, dnn_fit_templates.png.
+
+--dnn-fit --dnn-fit-layout txbb: the same for the TXbb categories of boosted_no_ggf_cat_cut (build_datacards.py -ndnn):
+    cat09vbf : D_VBF > vbf_cut, mjj > --vbf-mjj-min, deta > --vbf-deta-min  -> fit variable D_VBF in (vbf_cut, 1]
+    cat95    : !cat09vbf & TXbb > 0.95                                      -> fit variable D_ggF in [0, 1]
+    cat80    : !cat09vbf & 0.8 < TXbb <= 0.95                               -> fit variable D_ggF in [0, 1]
+    cat65    : !cat09vbf & 0.65 < TXbb <= 0.8                               -> fit variable D_ggF in [0, 1]
+with each category binned separately (the ggF limit combines the three TXbb categories and cat09vbf). The TXbb of the QCD
+estimate (B_postW) is the morphed one: use --txbb-cdf for a run with the CDF rescaling (txbb_cdf_wp_cuts). The original
+cat09vbf is --vbf-cut-values 0.9 --vbf-mjj-min 400 --vbf-deta-min 3.5; the binning.json gives the transformed histograms
+sig_bkg_dnn_score_*vsBKG_transformed_<cat> (boosted_dnn_fit_binning, with boosted_vbf_score_cut / _mjj_min / _deta_min of
+the json) for build_datacards.py -ndnn --transformed.
+
+--subtract-morphed-ttbar (only with --dnn-fit): the same QCD estimate as build_datacards.py --subtract-morphed-ttbar,
+    QCD = k x (data - morphed ttbar MC)(B_postW),   k = (data - ttbar MC)(C) / (data - morphed ttbar MC)(A_postW)
+The morphed ttbar enters as the process "TTmorphed" with negative weights, so its statistical variance is added to the one
+of the background. Needs an input with the workflow option bkg_morphing_ttbar_postW=True.
 """
 import argparse
 import json
@@ -55,6 +71,10 @@ import logging
 import os
 
 import numpy as np
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 
 from utils_configs.plot.get_columns_from_files import get_columns_from_files
 from utils_configs.plot.weighted_quantile import weighted_quantile
@@ -64,6 +84,7 @@ logging.basicConfig(format='%(asctime)s,%(msecs)03d %(name)s %(levelname)s %(mes
                     datefmt='%Y-%m-%d %H:%M:%S',
                     level=logging.INFO)
 logger = logging.getLogger()
+plt.set_loglevel("INFO")
 
 
 parser = argparse.ArgumentParser(description="Optimise the boosted category cuts on the sig/bkg DNN scores and the subleading TXbb", formatter_class=argparse.ArgumentDefaultsHelpFormatter)
@@ -129,6 +150,9 @@ dnn_fit = parser.add_argument_group("DNN fit with a single ggF category (--dnn-f
 dnn_fit.add_argument("--dnn-fit", action="store_true", default=False,
                      help="Optimise the VBF score cut of catdnnvbf / catdnnggf and the bin edges of the score fit (see the docstring) "
                           "instead of the category cuts")
+dnn_fit.add_argument("--dnn-fit-layout", choices=["single_ggf", "txbb"], default="single_ggf",
+                     help="Categories of the DNN fit: single_ggf = catdnnvbf / catdnnggf (boosted_single_ggf_cat), "
+                          "txbb = cat09vbf / cat95 / cat80 / cat65 (boosted_no_ggf_cat_cut)")
 dnn_fit.add_argument("--vbf-cut-grid", type=float, nargs=3, default=[0.5, 0.99, 0.01], metavar=("START", "STOP", "STEP"),
                      help="VBF score cuts to scan (rounded to the fine grid)")
 dnn_fit.add_argument("--vbf-cut-values", type=float, nargs="+", default=None, help="Explicit VBF score cuts (overrides --vbf-cut-grid)")
@@ -139,7 +163,7 @@ dnn_fit.add_argument("--vbf-deta-min", type=float, default=None,
 dnn_fit.add_argument("--fine-step", type=float, default=0.001,
                      help="Width of the fine score bins: the binning of the fine histograms (1000 bins in [0, 1]), the edges lie on it")
 dnn_fit.add_argument("--edge-step", type=float, default=0.005, help="Spacing of the candidate edges (also the minimum bin width)")
-dnn_fit.add_argument("--max-unc", type=float, default=0.3, help="Largest relative background statistical uncertainty of a bin")
+dnn_fit.add_argument("--max-unc", type=float, default=1.0, help="Largest relative background statistical uncertainty of a bin")
 dnn_fit.add_argument("--min-yield", type=float, default=1.0, help="Smallest total background yield of a bin")
 dnn_fit.add_argument("--epsilons", type=float, nargs="+", default=[0.02, 0.01, 0.005, 0.003, 0.002, 0.001, 0.0005, 0.0002, 0.0001],
                      help="Penalties per bin, as a fraction of the total score 1.96^2, scanned at the chosen VBF cut")
@@ -149,6 +173,10 @@ dnn_fit.add_argument("--scan-bootstrap", type=int, default=20,
 dnn_fit.add_argument("--bootstrap", type=int, default=200, help="Bootstrap copies of the epsilon scan at the chosen VBF cut")
 dnn_fit.add_argument("--tolerance", type=float, default=0.01, help="Chosen epsilon: the largest one within this of the best corrected F")
 dnn_fit.add_argument("--seed", type=int, default=1)
+dnn_fit.add_argument("--subtract-morphed-ttbar", action=argparse.BooleanOptionalAction, default=False,
+                     help="Subtract the morphed ttbar MC from the QCD estimate, in B_postW and in the normalisation (A_postW), as "
+                          "build_datacards.py --subtract-morphed-ttbar. Needs an input produced with bkg_morphing_ttbar_postW=True "
+                          "(checked in config.json) and its own --cache file")
 dnn_fit.add_argument("--equal-bins", type=int, default=20, help="Number of equal bins of the reference binnings")
 args = parser.parse_args()
 if args.dnn_fit:
@@ -162,6 +190,18 @@ if args.dnn_fit:
         parser.error("--edge-step must be a multiple of --fine-step")
     if args.bootstrap < 2:
         parser.error("--bootstrap must be at least 2")
+if args.subtract_morphed_ttbar:
+    if not args.dnn_fit:
+        parser.error("--subtract-morphed-ttbar is only implemented for --dnn-fit")
+    # Without the workflow option, the ttbar MC in *_postW has its plain MC weight: subtracting it would be wrong, silently
+    config_json = os.path.join(args.input_data, "config.json")
+    try:
+        with open(config_json) as f:
+            ttbar_postW = json.load(f)["workflow"]["workflow_options"].get("bkg_morphing_ttbar_postW", False)
+    except (OSError, KeyError) as e:
+        parser.error(f"--subtract-morphed-ttbar: cannot read the workflow options from {config_json} ({e!r})")
+    if not ttbar_postW:
+        parser.error("--subtract-morphed-ttbar needs an input produced with the workflow option bkg_morphing_ttbar_postW=True")
 TXBB_WPS = [0.8, 0.95, 0.975, 0.99]
 # TXbb cut value meaning "no cut": below the range of the (morphed) TXbb score, so `txbb > NO_TXBB_CUT` always holds
 NO_TXBB_CUT = -1.0
@@ -289,6 +329,15 @@ def load_processes():
     sum_num, sum_denom = norm[args.norm_num_region]["weight"].sum(), norm[args.norm_denom_region]["weight"].sum()
     norm_tt = load_group(groups["TT"], [args.norm_num_region], ["weight"])
     sum_tt = norm_tt[args.norm_num_region]["weight"].sum() if norm_tt else 0.0
+    if args.subtract_morphed_ttbar:
+        # the morphed data in A_postW also contains the morphed ttbar
+        if not groups["TT"]:
+            raise ValueError("--subtract-morphed-ttbar: no ttbar files found")
+        sum_tt_denom = load_group(groups["TT"], [args.norm_denom_region], ["weight"])[args.norm_denom_region]["weight"].sum()
+        logger.info(f"Morphed ttbar in {args.norm_denom_region}: {sum_tt_denom:.1f} of {sum_denom:.1f}, subtracted")
+        sum_denom -= sum_tt_denom
+        if sum_denom <= 0:
+            raise ValueError(f"Non-positive data - morphed ttbar in {args.norm_denom_region}: {sum_denom}")
     norm_factor = (sum_num - sum_tt) / sum_denom
     logger.info(f"QCD normalisation ({args.norm_num_region} - TT) / {args.norm_denom_region} = "
                 f"({sum_num:.1f} - {sum_tt:.1f}) / {sum_denom:.1f} = {norm_factor:.5f}")
@@ -296,6 +345,10 @@ def load_processes():
     # In the control region the TXbb is morphed into the signal region range (as in the category cuts): linearly, or
     # with --txbb-cdf as the rescaled working-point index (the WP index and the nominal TXbb give the same cuts in the SR)
     processes["QCD"] = build_process(cat_col[args.qcd_region], qcd_txbb_column, scale=norm_factor, wp_index=args.txbb_cdf)
+    if args.subtract_morphed_ttbar:
+        # negative weights: subtracted from the background, the variance (sum w^2) is added
+        cat_col = load_group(groups["TT"], [args.qcd_region], columns)
+        processes["TTmorphed"] = build_process(cat_col[args.qcd_region], qcd_txbb_column, scale=-norm_factor, wp_index=args.txbb_cdf)
     for name, proc in processes.items():
         logger.info(f"{name}: {len(proc['w'])} events, yield {proc['w'].sum():.3f}")
     return processes
@@ -644,9 +697,6 @@ def scan_txbb(binned, grids, start, processes, mass_edges):
 def plot_txbb_scan(scan, txbb_values, output_file):
     """Heatmap of the figure of merit over the TXbb cuts: one column per txbb_vbf, x = txbb_c1, y = txbb_c2a.
     Rows: combined, ggF and VBF figure of merit, each shown relative to the best cell of the row (1 = best)."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
 
     values = list(txbb_values)
     n = len(values)
@@ -985,9 +1035,17 @@ def report(title, processes, cuts, mass_edges):
 
 
 # ======================= DNN fit: VBF cut and score binning (--dnn-fit) =======================
-DNN_FIT_CATEGORIES = ("catdnnvbf", "catdnnggf")
-DNN_FIT_PRIMARY = {"catdnnvbf": "VBF", "catdnnggf": "ggF"}
-DNN_FIT_SCORE = {"catdnnvbf": "sig_bkg_dnn_score_VBFvsBKG", "catdnnggf": "sig_bkg_dnn_score_ggFvsBKG"}
+if args.dnn_fit_layout == "txbb":
+    # cat09vbf / cat95 / cat80 / cat65 of hh4b_boosted_category_* (TXbb in (low, high], the strict ">" of the working points)
+    DNN_FIT_CATEGORIES = ("cat09vbf", "cat95", "cat80", "cat65")
+    DNN_FIT_TXBB_RANGE = {"cat95": (0.95, None), "cat80": (0.8, 0.95), "cat65": (0.65, 0.8)}
+else:
+    DNN_FIT_CATEGORIES = ("catdnnvbf", "catdnnggf")
+    DNN_FIT_TXBB_RANGE = {"catdnnggf": (None, None)}
+# the VBF category comes first, its edges start at the VBF cut; the other ones are fitted in the ggF score
+DNN_FIT_VBF = DNN_FIT_CATEGORIES[0]
+DNN_FIT_PRIMARY = {c: "VBF" if c == DNN_FIT_VBF else "ggF" for c in DNN_FIT_CATEGORIES}
+DNN_FIT_SCORE = {c: "sig_bkg_dnn_score_VBFvsBKG" if c == DNN_FIT_VBF else "sig_bkg_dnn_score_ggFvsBKG" for c in DNN_FIT_CATEGORIES}
 DNN_FIT_KEYS = ("ggF", "VBF", "F")
 
 
@@ -1020,7 +1078,8 @@ class DnnFitSetup:
         edge_stride = int(round(args.edge_step / args.fine_step))
         # candidate edges (fine-bin indices): every edge_stride from the lower end of the category, plus the upper end
         self.grid = {}
-        for c, low in (("catdnnvbf", self.cut_index), ("catdnnggf", 0)):
+        for c in DNN_FIT_CATEGORIES:
+            low = self.cut_index if c == DNN_FIT_VBF else 0
             grid = np.arange(low, self.n_fine, edge_stride)
             self.grid[c] = np.append(grid, self.n_fine)
         self.events = {c: {} for c in DNN_FIT_CATEGORIES}
@@ -1030,9 +1089,18 @@ class DnnFitSetup:
                 vbf = vbf & (proc["mjj"] > args.vbf_mjj_min)
             if args.vbf_deta_min is not None:
                 vbf = vbf & (proc["deta"] > args.vbf_deta_min)
-            for c, mask, score in (("catdnnvbf", vbf, proc["v"]), ("catdnnggf", ~vbf, proc["g"])):
+            masks = {DNN_FIT_VBF: vbf}
+            for c, (low, high) in DNN_FIT_TXBB_RANGE.items():
+                mask = ~vbf
+                if low is not None:
+                    mask = mask & (proc["t"] > low)
+                if high is not None:
+                    mask = mask & (proc["t"] <= high)
+                masks[c] = mask
+            for c in DNN_FIT_CATEGORIES:
+                mask, score = masks[c], (proc["v"] if c == DNN_FIT_VBF else proc["g"])
                 index = np.clip(np.floor(score[mask] / args.fine_step + 1e-9).astype(np.int64), 0, self.n_fine - 1)
-                if c == "catdnnvbf":
+                if c == DNN_FIT_VBF:
                     index = np.maximum(index, self.cut_index)
                 self.events[c][name] = (index, proc["w"][mask])
 
@@ -1225,19 +1293,19 @@ def run_dnn_fit(processes_opt, processes_test=None):
     for cut_index in dnn_fit_cut_indices():
         setup = DnnFitSetup(processes_opt, cut_index)
         templates = setup.templates()
-        yields = {k: float(templates["catdnnvbf"][k].sum()) for k in ("b", "ggF", "VBF")}
+        yields = {k: float(templates[DNN_FIT_VBF][k].sum()) for k in ("b", "ggF", "VBF")}
         if not category_passes(templates, setup):
-            logger.info(f"VBF cut {setup.cut:.3f}: a category fails the bin rule as a single bin (catdnnvbf: bkg {yields['b']:.2f}), skipped")
-            cut_scan.append({"vbf_cut": setup.cut, "valid": False, "catdnnvbf_yields": yields})
+            logger.info(f"VBF cut {setup.cut:.3f}: a category fails the bin rule as a single bin ({DNN_FIT_VBF}: bkg {yields['b']:.2f}), skipped")
+            cut_scan.append({"vbf_cut": setup.cut, "valid": False, "vbf_category_yields": yields})
             continue
         binning = BinningSearch(templates, setup).binning(args.scan_epsilon)
         boot = dnn_fit_bootstrap(setup, templates, [args.scan_epsilon], args.scan_bootstrap, rng, references=False) if args.scan_bootstrap >= 2 else None
         row = dnn_fit_summary(("dp", args.scan_epsilon), binning, templates, setup, boot)
-        row.update({"vbf_cut": setup.cut, "valid": True, "catdnnvbf_yields": yields})
+        row.update({"vbf_cut": setup.cut, "valid": True, "vbf_category_yields": yields})
         cut_scan.append(row)
-        logger.info(f"VBF cut {setup.cut:.3f}: bins [{row['n_bins']['catdnnvbf']}, {row['n_bins']['catdnnggf']}], "
+        logger.info(f"VBF cut {setup.cut:.3f}: bins {[row['n_bins'][c] for c in DNN_FIT_CATEGORIES]}, "
                     f"apparent ggF {row['apparent']['ggF']:.3g} VBF {row['apparent']['VBF']:.4g} F {row['apparent']['F']:.4g}, "
-                    f"corrected F {row['corrected']['F']:.4g} (catdnnvbf: bkg {yields['b']:.2f}, VBF {yields['VBF']:.3f}, ggF {yields['ggF']:.3f})")
+                    f"corrected F {row['corrected']['F']:.4g} ({DNN_FIT_VBF}: bkg {yields['b']:.2f}, VBF {yields['VBF']:.3f}, ggF {yields['ggF']:.3f})")
     valid = [r for r in cut_scan if r["valid"] and np.isfinite(r["corrected"]["F"])]
     if not valid:
         raise RuntimeError("No VBF cut of the scan gives a valid binning")
@@ -1264,11 +1332,12 @@ def run_dnn_fit(processes_opt, processes_test=None):
         eps = "-" if r["epsilon"] is None else f"{100 * r['epsilon']:g}%"
         name = r["method"] if r["epsilon"] is None else "dp"
         infl = r.get("inflation", {}).get("F", np.nan)
-        return (f"{name:6s} {eps:>7s}  [{r['n_bins']['catdnnvbf']:2d}, {r['n_bins']['catdnnggf']:2d}]   "
+        bins = ", ".join(f"{r['n_bins'][c]:2d}" for c in DNN_FIT_CATEGORIES)
+        return (f"{name:6s} {eps:>7s}  [{bins}]   "
                 f"{r['apparent']['ggF']:7.3f} {r['apparent']['VBF']:8.2f} {r['apparent']['F']:8.3f}   {100 * infl:6.1f}%   "
                 f"{r['corrected']['ggF']:7.3f} {r['corrected']['VBF']:8.2f} {r['corrected']['F']:8.3f}")
     lines = [f"VBF cut {setup.cut:.3f}",
-             "method    eps  bins [vbf, ggf]  apparent ggF    VBF        F   infl. F   corrected ggF   VBF        F"]
+             f"method    eps  bins {list(DNN_FIT_CATEGORIES)}  apparent ggF    VBF        F   infl. F   corrected ggF   VBF        F"]
     for r in list(references.values()) + scan:
         lines.append(line(r) + ("   <- chosen" if r is chosen else ""))
     for c in DNN_FIT_CATEGORIES:
@@ -1280,6 +1349,7 @@ def run_dnn_fit(processes_opt, processes_test=None):
     result = {
         "vbf_cut": setup.cut,
         "edges": chosen["edges"],
+        "layout": args.dnn_fit_layout,
         "fit_variables": DNN_FIT_SCORE,
         "vbf_kinematic_cuts": {"mjj_min": args.vbf_mjj_min, "deta_min": args.vbf_deta_min},
         "chosen": chosen,
@@ -1299,7 +1369,9 @@ def run_dnn_fit(processes_opt, processes_test=None):
     output_file = os.path.join(args.output, "dnn_fit_binning.json")
     with open(output_file, "w") as f:
         json.dump(result, f, indent=2, default=float)
-    logger.info(f"Saved the DNN fit binning to {output_file}: set boosted_single_ggf_cat=True and boosted_dnn_fit_binning to this file")
+    layout_option = "boosted_single_ggf_cat" if args.dnn_fit_layout == "single_ggf" else "boosted_no_ggf_cat_cut"
+    logger.info(f"Saved the DNN fit binning to {output_file}: set {layout_option}=True, boosted_dnn_fit_binning to this file and "
+                f"boosted_vbf_score_cut / boosted_vbf_mjj_min / boosted_vbf_deta_min = {setup.cut} / {args.vbf_mjj_min} / {args.vbf_deta_min}")
 
     plot_dnn_fit_cut_scan(cut_scan, setup.cut, os.path.join(args.output, "dnn_fit_cut_scan"))
     plot_dnn_fit_epsilon_scan(scan, references, chosen, os.path.join(args.output, "dnn_fit_epsilon_scan"))
@@ -1331,7 +1403,7 @@ def plot_dnn_fit_cut_scan(cut_scan, chosen_cut, output_file):
         _style(ax)
     axes[0].legend(frameon=False, fontsize=9)
     axes[0].set_title(f"Scan of the VBF score cut (binning at epsilon = {100 * args.scan_epsilon:g}%, dotted: chosen)", fontsize=10)
-    axes[2].set_xlabel("VBF score cut of catdnnvbf (sig_bkg_dnn_score_VBFvsBKG)")
+    axes[2].set_xlabel(f"VBF score cut of {DNN_FIT_VBF} (sig_bkg_dnn_score_VBFvsBKG)")
     for ext in ("png", "pdf"):
         fig.savefig(f"{output_file}.{ext}", dpi=140)
     plt.close(fig)
@@ -1372,7 +1444,8 @@ def plot_dnn_fit_templates(setup, templates, binning, frequency, output_file):
     import matplotlib.pyplot as plt
 
     fine = np.arange(setup.n_fine + 1) * args.fine_step
-    fig, axes = plt.subplots(3, 2, figsize=(10, 9), constrained_layout=True, gridspec_kw={"height_ratios": [1.3, 1.3, 1]})
+    fig, axes = plt.subplots(3, len(DNN_FIT_CATEGORIES), figsize=(5 * len(DNN_FIT_CATEGORIES), 9), constrained_layout=True,
+                             gridspec_kw={"height_ratios": [1.3, 1.3, 1]})
     for col, c in enumerate(DNN_FIT_CATEGORIES):
         index = np.array(binning[c])
         edges = fine[index]
@@ -1407,7 +1480,9 @@ def plot_dnn_fit_templates(setup, templates, binning, frequency, output_file):
 if __name__ == "__main__":
     CACHE_KEYS = ["discriminant", "mass_column", "ggf_pattern", "vbf_pattern", "signal_region",
               "qcd_region", "norm_num_region", "norm_denom_region", "dnn_fit"]
-    cache_meta = json.dumps({k: getattr(args, k) for k in CACHE_KEYS}, sort_keys=True)
+    # the TXbb column of the QCD estimate depends on --txbb-cdf (only added when set, so older caches stay valid)
+    cache_meta = json.dumps({k: getattr(args, k) for k in CACHE_KEYS} | ({"txbb_cdf": True} if args.txbb_cdf else {})
+                            | ({"subtract_morphed_ttbar": True} if args.subtract_morphed_ttbar else {}), sort_keys=True)
 
     if args.cache and os.path.exists(args.cache):
         logger.info(f"Reading the events from the cache {args.cache}")

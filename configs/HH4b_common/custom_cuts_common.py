@@ -343,13 +343,15 @@ def check_boosted_category_txbb_cuts(region_setting, optimised_cuts, txbb_cdf_ma
             raise ValueError(f"Parameter {name}={value}: {e}") from None
 
 
-def _category_params(region_setting, optimised_cuts, no_dnn_ggf_cat_cut, score_suffix="", txbb_cdf_max_wp=0):
+def _category_params(region_setting, optimised_cuts, no_dnn_ggf_cat_cut, score_suffix="", txbb_cdf_max_wp=0,
+                     vbf_score_cut=0.9, vbf_mjj_min=400.0, vbf_deta_min=3.5):
     """Parameters of the boosted categories.
 
     `score_suffix` selects the DNN/BDT scores evaluated with shifted Higgs masses (e.g. "_qcdsb", "_ttsb"),
     which are used to define the categories in the mass sidebands. "" uses the nominal scores.
     The TXbb cuts read the rescaled subleading TXbb, whatever the rescaling (see `_SubleadingTXbb`); `txbb_cdf_max_wp` is
     only needed to refuse cuts on merged working points.
+    `vbf_score_cut`, `vbf_mjj_min`, `vbf_deta_min`: cuts of cat09vbf (also removed from cat95/80/65), None = no cut.
     """
     if optimised_cuts or no_dnn_ggf_cat_cut:
         # with only `no_dnn_ggf_cat_cut` there are no cut values: cat95/80/65/09vbf only need the DNN score names
@@ -363,14 +365,19 @@ def _category_params(region_setting, optimised_cuts, no_dnn_ggf_cat_cut, score_s
     cuts["score_ggf"] += score_suffix
     cuts["score_vbf"] += score_suffix
     cuts["txbb_cdf_max_wp"] = txbb_cdf_max_wp
+    cuts["vbf_score_cut"] = float(vbf_score_cut)
+    cuts["vbf_mjj_min"] = None if vbf_mjj_min is None else float(vbf_mjj_min)
+    cuts["vbf_deta_min"] = None if vbf_deta_min is None else float(vbf_deta_min)
     return cuts
 
 
 def _boosted_category(name, function):
-    def make(region_setting="50GeV", optimised_cuts=False, no_dnn_ggf_cat_cut=False, score_suffix="", txbb_cdf_max_wp=0):
+    def make(region_setting="50GeV", optimised_cuts=False, no_dnn_ggf_cat_cut=False, score_suffix="", txbb_cdf_max_wp=0,
+             vbf_score_cut=0.9, vbf_mjj_min=400.0, vbf_deta_min=3.5):
         return Cut(
             name=name + score_suffix,
-            params=_category_params(region_setting, optimised_cuts, no_dnn_ggf_cat_cut, score_suffix, txbb_cdf_max_wp),
+            params=_category_params(region_setting, optimised_cuts, no_dnn_ggf_cat_cut, score_suffix, txbb_cdf_max_wp,
+                                    vbf_score_cut, vbf_mjj_min, vbf_deta_min),
             function=function,
         )
     make.__name__ = name
