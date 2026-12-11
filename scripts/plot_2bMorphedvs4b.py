@@ -610,6 +610,7 @@ def plot_single_var_from_columns(
     for k, cat_list in enumerate(cat_lists):
         hist_1d_dict = {}
         col_sub = weights_sub = None
+        histo_unsub = None
         if "TT" in cats_name and len(cat_list) > 4:
             # --subtract-morphed-ttbar: morphed ttbar MC of the *_postW region, subtracted from the morphed data (i == 1)
             weights_sub = weight_dict[cat_list[4]]
@@ -688,7 +689,11 @@ def plot_single_var_from_columns(
                 # instead of double-counting the ttbar already contained in
                 # the reweighted data.
                 norm_factor_num = 1.0
-                if i == 1:
+                if i == 1 and "" in CR_NORM:
+                    # normalisation from the QCD control region: (data_C - ttbar_C) / (A_postW [- ttbar A_postW])
+                    norm_factor_den = CR_NORM[""]["postW_tt_sub"] if weights_sub is not None else CR_NORM[""]["postW_tt"]
+                    norm_factor_unsub = CR_NORM[""]["postW_tt"]
+                elif i == 1:
                     w_tt = weight_dict[cat_list[3]]
                     c_tt = col_dict[cat_list[3]]
                     m_tt = (c_tt != PAD_VALUE) & (np.abs(w_tt) < np.inf)
@@ -696,11 +701,20 @@ def plot_single_var_from_columns(
                     norm_factor_den = (
                         weights_num.sum() - w_tt[m_tt].sum()
                     ) / (weights_den.sum() - (weights_sub.sum() if weights_sub is not None else 0.0))
+                    norm_factor_unsub = (
+                        weights_num.sum() - w_tt[m_tt].sum()
+                    ) / weights_den.sum()
                 else:
                     norm_factor_den = 1.0
             elif args.normalisation == "num_events":
                 norm_factor_den = len(weights_den) / len(weights_num)
                 norm_factor_num = 1.0
+            elif (args.normalisation == "sum_weights" and i in (1, 2)
+                  and ("Run2" if "Run2" in cats_name else "") in CR_NORM
+                  and "SPREAD" not in cats_name and "DATAMC" not in cats_name):
+                # normalisation from the QCD control region (4b vs 2b CR / C vs A), the same factor in all regions
+                norm_factor_num = 1.0
+                norm_factor_den = CR_NORM["Run2" if "Run2" in cats_name else ""]["preW" if i == 2 else "postW"]
             elif args.normalisation == "sum_weights":
                 norm_factor_den = weights_num.sum() / weights_den.sum()
                 norm_factor_num = 1.0
@@ -736,9 +750,14 @@ def plot_single_var_from_columns(
                 )
             else:
                 # compute the range of the 4b category considering the 0.1% and 99.9% quantile
-                range_4b = (
-                    tuple(np.quantile(col_den, [0.001, 0.999])) if i == 0 else range_4b
-                )
+                if args.cut_quantiles:
+                    range_4b = (
+                        tuple(np.quantile(col_den, [0.001, 0.999])) if i == 0 else range_4b
+                    )
+                else:
+                    range_4b = (
+                        tuple(np.quantile(col_den, [0.000, 1])) if i == 0 else range_4b
+                    )
 
                 mask_num_range4b = (col_num >= range_4b[0]) & (col_num <= range_4b[1])
                 weights_num = weights_num[mask_num_range4b]
@@ -772,6 +791,7 @@ def plot_single_var_from_columns(
             histo.fill(col_den, weight=weights_den)
             if "TT" in cats_name and i == 1 and weights_sub is not None:
                 # subtract the morphed ttbar, with the same normalisation (events outside the bins are dropped, as for the data)
+                histo_unsub = histo.copy() * (norm_factor_unsub / norm_factor_den)
                 histo_sub = Hist.new.Var(bins, name=var, flow=False).Weight()
                 histo_sub.fill(col_sub, weight=weights_sub * norm_factor_den)
                 view, view_sub = histo.view(), histo_sub.view()
@@ -828,6 +848,19 @@ def plot_single_var_from_columns(
                         "alpha": [0.5, 0.5],
                     },
                 }
+                if histo_unsub is not None:
+                    hist_1d_dict[f"Prediction w/o ttbar subtraction"] = {
+                        "data": histo_unsub + histo,
+                        "style": {
+                            "histtype": "step",
+                            "color": color_bkg_stack[0],
+                            "linestyle": "--",
+                            "linewidth": 2,
+                            "plot_errors": False,
+                            "histtype_ratio": "step",
+                            "edges_ratio": False,
+                        },
+                    }
                 del histo_bkg_stack, cat_plot_name_bkg_stack, color_bkg_stack
             else:
                 if len(color_list[k][i]) > 1:
@@ -1185,6 +1218,30 @@ def main(cat_cols, lumi, era_string):
 if __name__ == "__main__":
 
     lumi, era_string = get_era_lumi(total_datasets_list)
+
+    # Normalisation factors from the QCD control region ([target, postW, preW] of the CR entry of cat_dict:
+    # 4b vs 2b CR for the resolved, C vs A for the boosted btag direction), used in all regions unless
+    # --separate-normalisation is given. Separate factors for the Run2 ("Run2") and SPANet ("") categories
+    CR_NORM = {}
+    if not args.separate_normalisation:
+        def _sum_w(cat_col, cat):
+            w = cat_col[cat]["weight"]
+            return w[np.abs(w) < np.inf].sum()
+
+        for flavour in ("", "Run2"):
+            cr_list = cat_dict.get(f"CR{args.region_suffix}{flavour}", [None])[0]
+            if cr_list is None or any(c not in cat_col_data for c in cr_list[:3]):
+                continue
+            cr_data = _sum_w(cat_col_data, cr_list[0])
+            cr_postW = _sum_w(cat_col_data, cr_list[1])
+            norm = {"postW": cr_data / cr_postW, "preW": cr_data / _sum_w(cat_col_data, cr_list[2])}
+            if args.boosted and cat_col_tt:
+                cr_tt = _sum_w(cat_col_tt, cr_list[0])
+                norm["postW_tt"] = (cr_data - cr_tt) / cr_postW
+                if args.subtract_morphed_ttbar:
+                    norm["postW_tt_sub"] = (cr_data - cr_tt) / (cr_postW - _sum_w(cat_col_tt, cr_list[1]))
+            CR_NORM[flavour] = norm
+            print(f"Normalisation from the QCD control region {cr_list[0]}: {norm}")
 
     # plot the weights
     for category in cat_col_data.keys():

@@ -60,6 +60,13 @@ parser.add_argument(
     default=False,
 )
 parser.add_argument(
+    "-cq",
+    "--cut-quantiles",
+    action="store_true",
+    help="If true, only the 0.001 to the 0.999 quantiles are plotted.",
+    default=False,
+)
+parser.add_argument(
     "-om",
     "--onnx-model",
     type=str,
