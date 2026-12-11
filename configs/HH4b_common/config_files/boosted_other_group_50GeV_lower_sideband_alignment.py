@@ -39,7 +39,6 @@ config_options_dict |= {
     "TXbb_order": True,
     "boosted_full_sideband": False,
     "region_setting": "50GeV",  # This defines the size of the signal and control regions in the boosted topology
-    "lead_sublead": "lead",
     "bdt_model": "/work/tharte/datasets/bdts/boosted/bdt_trainings_run3/25Feb5_v13_glopartv2_rawmass/trained_bdt.model",
     "save_chunk": "",
 } | onnx_model_dict

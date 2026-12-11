@@ -171,6 +171,16 @@ def hh4b_boosted_presel_cuts(events, params, **kwargs):
     # Pad None values with False
     return ak.where(ak.is_none(mask), False, mask)
 
+def hh4b_boosted_lead_txbb_min(events, params, **kwargs):
+    """Preselection: keep the events whose leading selected fat jet has btagBBTXbb strictly above `params["threshold"]`.
+
+    The leading jet is `FatJetGoodSelected[:, 0]` (the one used for `HiggsLeading`). Events without a leading jet (or with a missing TXbb) are
+    rejected.
+    """
+    lead_txbb = ak.firsts(events["FatJetGoodSelected"]["btagBBTXbb"])
+    return ak.fill_none(lead_txbb > params["threshold"], False)
+
+
 def hh4b_boosted_2fatjets(events, params, **kwargs):
     # selection is already performed in the object preselection, 
     # here I just need to count the fat jets
@@ -187,6 +197,26 @@ def hh4b_boosted_2fatjets(events, params, **kwargs):
 def hh4b_boosted_lepton_veto(events, params, **kwargs):
     mask = lepton_veto(events, params, **kwargs)
     return ak.where(ak.is_none(mask), False, mask)
+
+def hh4b_boosted_higgs_window(events, params, **kwargs):
+    """Cut on one variable of H1 and/or H2 (FatJetGoodSelected[:, 0] and [:, 1]), used for the cutflow
+    alignment with approach 1. Strict cuts (min < x < max), as approach 1.
+
+    params:
+        variable: field of FatJetGoodSelected (e.g. "pt", "msoftdrop", "btagBBTXbb", "mass")
+        lead_min, lead_max, sublead_min, sublead_max: bounds; a missing or None bound is not applied.
+            If no bound of a jet is given, that jet is not required to exist.
+    Events with fewer selected jets than required fail.
+    """
+    fatjets = ak.pad_none(events["FatJetGoodSelected"], 2, axis=1)
+    mask = ak.ones_like(events["nFatJetGoodSelected"], dtype=bool)
+    for idx, prefix in ((0, "lead"), (1, "sublead")):
+        value = fatjets[params["variable"]][:, idx]
+        if params.get(f"{prefix}_min") is not None:
+            mask = mask & (value > params[f"{prefix}_min"])
+        if params.get(f"{prefix}_max") is not None:
+            mask = mask & (value < params[f"{prefix}_max"])
+    return ak.fill_none(mask, False)
 
 def hh4b_boosted_SR_cuts(events, params, **kwargs):
     # further splits after passing the boosted preselection, here I assume that the two candidate jets are present
@@ -313,11 +343,107 @@ def hh4b_boosted_TXbb(events, params, **kwargs):
         return ~cat_mask
 
 
+# TXbb working points (VL, L, M, T, XT, as in `generate_btag_workingpoints`) and the upper edge.
+# The category suffix `txbbwp<i>` selects the bin (TXBB_WP_EDGES[i], TXBB_WP_EDGES[i + 1]].
+TXBB_WP_EDGES = [0.65, 0.8, 0.95, 0.975, 0.99, 1.0]
+
+
+def txbb_wp_index(edge):
+    """Position k of a TXbb cut value among the working points TXBB_WP_EDGES[:-1] (0.65 -> 0, 0.8 -> 1, ...), None if it is not one."""
+    for k, wp in enumerate(TXBB_WP_EDGES[:-1]):
+        if abs(edge - wp) < 1e-9:
+            return k
+    return None
+
+
+def check_txbb_cut(edge, txbb_cdf_max_wp=0, wps_only=False):
+    """Check a TXbb cut value at configuration time.
+
+    - `wps_only` (CDF rescaling, `txbb_cdf_wp_cuts`): the CDF-rescaled TXbb only exists as a working-point index, so the cut must be a
+      working point (see `--txbb-wps` of scripts/optimise_boosted_categories.py).
+    - `txbb_cdf_max_wp`: the working points from this one on are merged into the top bin, so a cut on them cannot be expressed.
+    """
+    k = txbb_wp_index(edge)
+    if k is None:
+        if wps_only:
+            raise ValueError(f"TXbb cut {edge} is not a working point. With the CDF-rescaled TXbb working points (`txbb_cdf_wp_cuts`) the "
+                             f"cuts must be one of {TXBB_WP_EDGES[:-1]} (see `--txbb-wps` of scripts/optimise_boosted_categories.py)")
+    elif txbb_cdf_max_wp and k >= txbb_cdf_max_wp:
+        raise ValueError(f"TXbb cut {edge} is the working point number {k}, which is merged into the top bin: with txbb_cdf_max_wp="
+                         f"{txbb_cdf_max_wp} only the cuts {TXBB_WP_EDGES[:txbb_cdf_max_wp]} can be expressed")
+    return k
+
+
+class _SubleadingTXbb:
+    """Cuts on the rescaled TXbb of the subleading Higgs, the same call in all regions and for both rescalings.
+
+    - a cut on a working point TXBB_WP_EDGES[k] uses the rescaled working-point index `n` (`btagBBTXbb_rescaled_wp`, number of the
+      working points exceeded): `gt(WP_k)` is `n > k`, `lt(WP_k)` is `n <= k`. It is the nominal index in C, D and the rescaled one
+      (CDF or linear) in A, B.
+    - a cut between the working points uses the continuous, linearly rescaled TXbb `btagBBTXbb_morph` (equal to the nominal TXbb
+      in C, D). Only valid without the CDF rescaling, which is checked when the categories are defined (`check_txbb_cut`).
+    Both agree for a cut on a working point (the index counts the working points with the same strict `>`).
+    """
+
+    def __init__(self, events, params):
+        self.higgs = events["HiggsSubLeading"]
+        # With `txbb_cdf_max_wp` the working-point indices above it are merged into it: only cuts on WPs below the cap exist
+        self.max_wp = int(params.get("txbb_cdf_max_wp", 0))
+
+    def _index(self, edge):
+        k = check_txbb_cut(edge, self.max_wp)
+        return None if k is None else (self.higgs["btagBBTXbb_rescaled_wp"], k)
+
+    def gt(self, edge):
+        index = self._index(edge)
+        if index is None:
+            return self.higgs["btagBBTXbb_morph"] > edge
+        return index[0] > index[1]
+
+    def lt(self, edge):
+        index = self._index(edge)
+        if index is None:
+            return self.higgs["btagBBTXbb_morph"] < edge
+        return index[0] <= index[1]
+
+
+def hh4b_boosted_TXbb_bin(events, params, **kwargs):
+    """Bin (TXBB_WP_EDGES[i], TXBB_WP_EDGES[i + 1]] of the rescaled TXbb, i.e. the working-point index i + 1, in all regions.
+
+    Same strict ">" convention as the working points: a jet is in the bin if it passes the WP `low` but not the WP `high`.
+    With `txbb_cdf_max_wp` the top bin is the merged one, (TXBB_WP_EDGES[max_wp - 1], 1.0], i.e. the index max_wp.
+    """
+    i = txbb_wp_index(params["low"])
+    if i is None:
+        raise ValueError(f"The lower edge of the TXbb bin ({params['low']}, {params['high']}] is not a working point")
+    max_wp = int(params.get("txbb_cdf_max_wp", 0))
+    if max_wp and i >= max_wp:
+        raise ValueError(f"TXbb bin ({params['low']}, {params['high']}] lies above the merged top bin of txbb_cdf_max_wp={max_wp}")
+    merged_top = max_wp and i == max_wp - 1
+    expected_high = TXBB_WP_EDGES[-1] if merged_top else TXBB_WP_EDGES[i + 1]
+    if abs(params["high"] - expected_high) > 1e-9:
+        raise ValueError(f"TXbb bin ({params['low']}, {params['high']}] should end at {expected_high}")
+    return events["HiggsSubLeading"]["btagBBTXbb_rescaled_wp"] == i + 1
+
+
+def hh4b_boosted_lead_ge_sub(events, params, **kwargs):
+    """Keep the events whose nominal leading working-point index is not below the rescaled subleading one.
+
+    In C and D the jets are ordered by TXbb, so the leading index is never below the subleading one there. In A and B the quantile
+    map pushes the subleading index up while the leading TXbb is left untouched, so the leading index can be lower (always for a leading
+    TXbb below the lowest working point, which has no counterpart in C and D). Those events are removed.
+    Needs `old_wp_def=False` (both indices start at 0 = below the first working point).
+    The subleading index is `btagBBTXbb_rescaled_wp`: CDF-rescaled with `txbb_cdf_wp_cuts`, linearly rescaled otherwise, merged with
+    `txbb_cdf_max_wp`.
+    """
+    lead = events["HiggsLeading"]["btagBBTXbb_5wp"]
+    sub = events["HiggsSubLeading"]["btagBBTXbb_rescaled_wp"]
+    return ak.fill_none(lead >= sub, False)
+
+
 def hh4b_boosted_mass(events, params, **kwargs):
-    if params["higgs"] == "lead":
-        mass = events["HiggsLeading"]["mass"]
-    else:
-        mass = events["HiggsSubLeading"]["mass"]
+    """Mass window (`signal`) or sideband of the leading Higgs mass: the lower sideband, or both sides with `full_sideband`."""
+    mass = events["HiggsLeading"]["mass"]
     cat_mask = (mass > params["lower"]) & (mass < params["upper"])
     if params["full_sideband"]:
         cat_mask_outer = (mass > (params["lower"] - params["sideband_size"])) & (mass < (params["upper"] + params["sideband_size"]))
@@ -334,76 +460,109 @@ def hh4b_boosted_mass_ttbar(events, params, **kwargs):
     low = params["upper"]
     high = params["upper"] + params["sideband_size"]
     mask = ak.ones_like(events["HiggsLeading"]["mass"], dtype=bool)
-    for higgs in ("HiggsLeading", "HiggsSubLeading"):
-        mass = events[higgs]["mass"]
+    if params["ef_bothhiggs_cut"]:
+        for higgs in ("HiggsLeading", "HiggsSubLeading"):
+            mass = events[higgs]["mass"]
+            mask = mask & (mass > low) & (mass < high)
+    else:
+        mass = events["HiggsLeading"]["mass"]
         mask = mask & (mass > low) & (mass < high)
     return ak.fill_none(mask, False)
 
 
 def hh4b_boosted_category_1(events, params, **kwargs):
-    if not params["txbb_morph"]:
-        txbb = events["HiggsSubLeading"]["btagBBTXbb"]
-    else:
-        txbb = events["HiggsSubLeading"]["btagBBTXbb_morph"]
+    txbb = _SubleadingTXbb(events, params)
     bdt_ggf = events[params["score_ggf"]]
     # cat_mask = (txbb > 0.945) & (bdt_ggf > 0.94)
-    cat_mask = (txbb > params["txbb_c1"]) & (bdt_ggf > params["bdt_ggf_c1"])
+    cat_mask = txbb.gt(params["txbb_c1"]) & (bdt_ggf > params["bdt_ggf_c1"])
     return cat_mask
 
 
 def hh4b_boosted_category_vbf(events, params, **kwargs):
-    if not params["txbb_morph"]:
-        txbb = events["HiggsSubLeading"]["btagBBTXbb"]
-    else:
-        txbb = events["HiggsSubLeading"]["btagBBTXbb_morph"]
+    txbb = _SubleadingTXbb(events, params)
     bdt_vbf = events[params["score_vbf"]]
-    cat_mask = ~hh4b_boosted_category_1(events, params) & (txbb > params["txbb_vbf"]) & (bdt_vbf > params["bdt_vbf"])
+    cat_mask = ~hh4b_boosted_category_1(events, params) & txbb.gt(params["txbb_vbf"]) & (bdt_vbf > params["bdt_vbf"])
     return cat_mask
 
 
 def hh4b_boosted_category_2(events, params, **kwargs):
-    if not params["txbb_morph"]:
-        txbb = events["HiggsSubLeading"]["btagBBTXbb"]
-    else:
-        txbb = events["HiggsSubLeading"]["btagBBTXbb_morph"]
+    txbb = _SubleadingTXbb(events, params)
     bdt_ggf = events[params["score_ggf"]]
     cat_mask_1 = (
             ~hh4b_boosted_category_1(events, params) & 
             ~hh4b_boosted_category_vbf(events, params) &
-            (txbb > params["txbb_c2a"]) & (txbb < params["txbb_c1"]) & (bdt_ggf > params["bdt_ggf_c1"])
+            txbb.gt(params["txbb_c2a"]) & txbb.lt(params["txbb_c1"]) & (bdt_ggf > params["bdt_ggf_c1"])
             )
     cat_mask_2 = (
             ~hh4b_boosted_category_1(events, params) &
             ~hh4b_boosted_category_vbf(events, params) &
-            (txbb > params["txbb_c1"]) & (bdt_ggf > params["bdt_ggf_c2b"]) & (bdt_ggf < params["bdt_ggf_c1"])
+            txbb.gt(params["txbb_c1"]) & (bdt_ggf > params["bdt_ggf_c2b"]) & (bdt_ggf < params["bdt_ggf_c1"])
             )
     cat_mask = cat_mask_1 | cat_mask_2
     return cat_mask
 
 
 def hh4b_boosted_category_3(events, params, **kwargs):
-    if not params["txbb_morph"]:
-        txbb = events["HiggsSubLeading"]["btagBBTXbb"]
-    else:
-        txbb = events["HiggsSubLeading"]["btagBBTXbb_morph"]
+    txbb = _SubleadingTXbb(events, params)
     bdt_ggf = events[params["score_ggf"]]
     cat_mask = (
             ~hh4b_boosted_category_1(events, params) &
             ~hh4b_boosted_category_vbf(events, params) &
             ~hh4b_boosted_category_2(events, params) &
-            (txbb > params["txbb_c2a"]) & (bdt_ggf > params["bdt_ggf_bkg"])
+            txbb.gt(params["txbb_c2a"]) & (bdt_ggf > params["bdt_ggf_bkg"])
             )
     return cat_mask
 
 
+def hh4b_boosted_category_09vbf(events, params, **kwargs):
+    """VBF category of the cat95/80/65/09vbf layout: VBF score > `vbf_score_cut`, mjj > `vbf_mjj_min`, deta > `vbf_deta_min`
+    (the same options as catdnnvbf: boosted_vbf_score_cut, boosted_vbf_mjj_min, boosted_vbf_deta_min; None: no cut).
+    The name keeps the historical cut 0.9 (with mjj > 400, deta > 3.5), the cut itself comes from the options."""
+    cat_mask = events[params["score_vbf"]] > params["vbf_score_cut"]
+    if params["vbf_mjj_min"] is not None:
+        cat_mask = cat_mask & (events["mjjJetGoodVBFGood"] > params["vbf_mjj_min"])
+    if params["vbf_deta_min"] is not None:
+        cat_mask = cat_mask & (events["detaJetGoodVBFGood"] > params["vbf_deta_min"])
+    return ak.fill_none(cat_mask, False)
+
+
+def hh4b_boosted_category_dnnvbf(events, params, **kwargs):
+    """VBF category of the DNN fit: VBF score above the (optimised) cut `vbf_score_cut`. Only on the DNN score by default;
+    optional VBF jet pair cuts `vbf_mjj_min` / `vbf_deta_min` (None: no cut, as cat09vbf with 400 / 3.5)."""
+    cat_mask = events[params["score_vbf"]] > params["vbf_score_cut"]
+    if params["vbf_mjj_min"] is not None:
+        cat_mask = cat_mask & (events["mjjJetGoodVBFGood"] > params["vbf_mjj_min"])
+    if params["vbf_deta_min"] is not None:
+        cat_mask = cat_mask & (events["detaJetGoodVBFGood"] > params["vbf_deta_min"])
+    return ak.fill_none(cat_mask, False)
+
+
+def hh4b_boosted_category_dnnggf(events, params, **kwargs):
+    """Single (inclusive) ggF category of the DNN fit: every event not in catdnnvbf."""
+    return ~hh4b_boosted_category_dnnvbf(events, params)
+
+
+def hh4b_boosted_category_95(events, params, **kwargs):
+    """Subleading TXbb above the 0.95 working point, outside cat09vbf (same TXbb convention as the other categories)."""
+    txbb = _SubleadingTXbb(events, params)
+    return ~hh4b_boosted_category_09vbf(events, params) & txbb.gt(0.95)
+
+
+def hh4b_boosted_category_80(events, params, **kwargs):
+    txbb = _SubleadingTXbb(events, params)
+    return ~hh4b_boosted_category_09vbf(events, params) & txbb.lt(0.95) & txbb.gt(0.80)
+
+
+def hh4b_boosted_category_65(events, params, **kwargs):
+    txbb = _SubleadingTXbb(events, params)
+    return ~hh4b_boosted_category_09vbf(events, params) & txbb.lt(0.80) & txbb.gt(0.65)
+
+
 def hh4b_boosted_background(events, params, **kwargs):
-    if not params["txbb_morph"]:
-        txbb = events["HiggsSubLeading"]["btagBBTXbb"]
-    else:
-        txbb = events["HiggsSubLeading"]["btagBBTXbb_morph"]
-    bdt_vbf = events[params["score_vbf"]]
+    """QCD-enriched category: subleading TXbb below both the ggF (c2a) and the VBF thresholds."""
+    txbb = _SubleadingTXbb(events, params)
     cat_mask = (
-            (txbb < params["txbb_c2a"]) & (txbb < params["txbb_vbf"])
+            txbb.lt(params["txbb_c2a"]) & txbb.lt(params["txbb_vbf"])
             )
     return cat_mask
 

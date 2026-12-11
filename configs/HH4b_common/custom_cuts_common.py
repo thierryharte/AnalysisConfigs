@@ -2,6 +2,7 @@ from . import custom_cut_functions_common as cuts_f
 from pocket_coffea.lib.cut_definition import Cut
 from pocket_coffea.lib.cut_functions import (
     get_HLTsel,
+    get_HLTsel_custom,
     get_L1sel,
     goldenJson,
     eventFlags,
@@ -32,6 +33,13 @@ hh4b_boosted_presel = Cut(
     },
     function=cuts_f.hh4b_boosted_presel_cuts,
 )
+
+def hh4b_boosted_lead_txbb_min(threshold):
+    return Cut(
+        name=f"hh4b_boosted_lead_txbb_min_{threshold}",
+        params={"threshold": threshold},
+        function=cuts_f.hh4b_boosted_lead_txbb_min,
+    )
 
 hh4b_boosted_2fatjets = Cut(
     name="hh4b_boosted_2fatjets",
@@ -196,6 +204,45 @@ def hh4b_boosted_baseline(region_setting="40GeV"):
 )
 
 
+# ===== Cutflow alignment with approach 1 (VBF_HH4b_boosted_cutflow.py only) =====
+# H1 / H2 = FatJetGoodSelected[:, 0] / [:, 1] (the two highest-TXbb jets of the pool, see
+# object_preselection_boosted_cutflow_approach.yaml). All cuts strict, as approach 1.
+hh4b_boosted_cutflow_hlt = get_HLTsel_custom(
+    ["AK8PFJet230_SoftDropMass40_PNetBB0p06", "AK8PFJet380_SoftDropMass30", "AK8PFJet500"]
+)
+
+hh4b_boosted_cutflow_h1h2_pt250 = Cut(
+    name="hh4b_boosted_cutflow_h1h2_pt250",
+    params={"variable": "pt", "lead_min": 250, "sublead_min": 250},
+    function=cuts_f.hh4b_boosted_higgs_window,
+)
+
+hh4b_boosted_cutflow_h1_msd = Cut(
+    name="hh4b_boosted_cutflow_h1_msd",
+    params={"variable": "msoftdrop", "lead_min": 50},
+    function=cuts_f.hh4b_boosted_higgs_window,
+)
+
+hh4b_boosted_cutflow_h1_pt300 = Cut(
+    name="hh4b_boosted_cutflow_h1_pt300",
+    params={"variable": "pt", "lead_min": 300},
+    function=cuts_f.hh4b_boosted_higgs_window,
+)
+
+hh4b_boosted_cutflow_txbb = Cut(
+    name="hh4b_boosted_cutflow_txbb",
+    params={"variable": "btagBBTXbb", "lead_min": 0.65, "sublead_min": 0.05},
+    function=cuts_f.hh4b_boosted_higgs_window,
+)
+
+# "mass" of the FatJets = raw mass x GloParT massCorrGeneric (workflow.py), as approach 1 (v4)
+hh4b_boosted_cutflow_mass = Cut(
+    name="hh4b_boosted_cutflow_mass",
+    params={"variable": "mass", "lead_min": 50, "lead_max": 200, "sublead_min": 50, "sublead_max": 200},
+    function=cuts_f.hh4b_boosted_higgs_window,
+)
+
+
 hh4b_boosted_inclusive = Cut(
     name="hh4b_boosted_inclusive",
     params={},
@@ -221,46 +268,21 @@ def hh4b_boosted_TXbb_control(region_setting):
         function=cuts_f.hh4b_boosted_TXbb,
 )
 
-def hh4b_boosted_mass_signal(region_setting, lead_sublead):
+def hh4b_boosted_TXbb_bin(low, high, txbb_cdf_max_wp=0):
+    """Bin of the rescaled TXbb working-point index (see `hh4b_boosted_TXbb_bin` in custom_cut_functions_common)."""
+    # The parameters are part of the name so that bins never share a cut name
+    suffix = f"_max{txbb_cdf_max_wp}" if txbb_cdf_max_wp else ""
     return Cut(
-        name="hh4b_boosted_mass_signal",
-        params={
-            "signal": True,
-            "lower": 110 if region_setting=="40GeV" else 100,
-            "upper": 155 if region_setting=="40GeV" else 150,
-                "sideband_size": 40 if region_setting=="40GeV" else 50,
-            "full_sideband": False,
-            "higgs": lead_sublead
-            },
-        function=cuts_f.hh4b_boosted_mass,
+        name=f"hh4b_boosted_TXbb_bin_{low}_{high}{suffix}",
+        params={"low": low, "high": high, "txbb_cdf_max_wp": txbb_cdf_max_wp},
+        function=cuts_f.hh4b_boosted_TXbb_bin,
 )
 
-def hh4b_boosted_mass_sideband_full(region_setting, lead_sublead):
-    return Cut(
-        name="hh4b_boosted_mass_sideband_full",
-        params={
-            "signal": False,
-            "lower": 110 if region_setting=="40GeV" else 100,
-            "upper": 155 if region_setting=="40GeV" else 150,
-            "sideband_size": 40 if region_setting=="40GeV" else 50,
-            "full_sideband": True,
-            "higgs": lead_sublead
-            },
-        function=cuts_f.hh4b_boosted_mass,
-)
-
-def hh4b_boosted_mass_sideband_lower(region_setting, lead_sublead):
-    return Cut(
-        name="hh4b_boosted_mass_sideband_lower",
-        params={
-            "signal": False,
-            "lower": 110 if region_setting=="40GeV" else 100,
-            "upper": 155 if region_setting=="40GeV" else 150,
-            "sideband_size": 40 if region_setting=="40GeV" else 50,
-            "full_sideband": False,
-            "higgs": lead_sublead
-            },
-        function=cuts_f.hh4b_boosted_mass,
+# Events whose nominal leading working-point index is below the rescaled subleading one are removed (see the function).
+hh4b_boosted_lead_ge_sub = Cut(
+    name="hh4b_boosted_lead_ge_sub",
+    params={},
+    function=cuts_f.hh4b_boosted_lead_ge_sub,
 )
 
 def boosted_mass_window(region_setting):
@@ -270,11 +292,32 @@ def boosted_mass_window(region_setting):
     return {"lower": 100, "upper": 150, "sideband_size": 50}
 
 
-def hh4b_boosted_mass_ttbar(region_setting):
+def _hh4b_boosted_mass(name, region_setting, signal, full_sideband):
+    """Cut on the leading Higgs mass, which defines the mass axis of the ABCD plane (see `hh4b_boosted_mass`)."""
+    return Cut(
+        name=name,
+        params=boosted_mass_window(region_setting) | {"signal": signal, "full_sideband": full_sideband},
+        function=cuts_f.hh4b_boosted_mass,
+    )
+
+
+def hh4b_boosted_mass_signal(region_setting):
+    return _hh4b_boosted_mass("hh4b_boosted_mass_signal", region_setting, signal=True, full_sideband=False)
+
+
+def hh4b_boosted_mass_sideband_full(region_setting):
+    return _hh4b_boosted_mass("hh4b_boosted_mass_sideband_full", region_setting, signal=False, full_sideband=True)
+
+
+def hh4b_boosted_mass_sideband_lower(region_setting):
+    return _hh4b_boosted_mass("hh4b_boosted_mass_sideband_lower", region_setting, signal=False, full_sideband=False)
+
+
+def hh4b_boosted_mass_ttbar(region_setting, ef_bothhiggs_cut):
     """ttbar sideband: both Higgs candidate masses in [upper, upper + sideband_size] (150-200 GeV for 50GeV)."""
     return Cut(
         name="hh4b_boosted_mass_ttbar",
-        params=boosted_mass_window(region_setting),
+        params=boosted_mass_window(region_setting) | {"ef_bothhiggs_cut": ef_bothhiggs_cut},
         function=cuts_f.hh4b_boosted_mass_ttbar,
     )
 
@@ -285,15 +328,34 @@ def _get_params(region_setting="50GeV"):
     else:
         return {"txbb_c1": 0.945, "bdt_ggf_c1": 0.94, "txbb_vbf": 0.8, "bdt_vbf": 0.9825, "txbb_c2a": 0.85, "bdt_ggf_c2b": 0.755, "bdt_ggf_bkg": 0.03}
 
+def boosted_category_txbb_cuts(region_setting, optimised_cuts):
+    """TXbb cut values of the boosted categories (the optimised ones, or the defaults of the BDT categories)."""
+    cuts = dict(optimised_cuts) if optimised_cuts else _get_params(region_setting)
+    return {name: cuts[name] for name in ("txbb_c1", "txbb_vbf", "txbb_c2a")}
 
-def _category_params(txbb_morph, region_setting, optimised_cuts, score_suffix):
+
+def check_boosted_category_txbb_cuts(region_setting, optimised_cuts, txbb_cdf_max_wp=0, wps_only=False):
+    """Check the TXbb cuts of the categories once, when they are defined (see `check_txbb_cut`): `wps_only` with the CDF rescaling."""
+    for name, value in boosted_category_txbb_cuts(region_setting, optimised_cuts).items():
+        try:
+            cuts_f.check_txbb_cut(value, txbb_cdf_max_wp, wps_only)
+        except ValueError as e:
+            raise ValueError(f"Parameter {name}={value}: {e}") from None
+
+
+def _category_params(region_setting, optimised_cuts, no_dnn_ggf_cat_cut, score_suffix="", txbb_cdf_max_wp=0,
+                     vbf_score_cut=0.9, vbf_mjj_min=400.0, vbf_deta_min=3.5):
     """Parameters of the boosted categories.
 
     `score_suffix` selects the DNN/BDT scores evaluated with shifted Higgs masses (e.g. "_qcdsb", "_ttsb"),
     which are used to define the categories in the mass sidebands. "" uses the nominal scores.
+    The TXbb cuts read the rescaled subleading TXbb, whatever the rescaling (see `_SubleadingTXbb`); `txbb_cdf_max_wp` is
+    only needed to refuse cuts on merged working points.
+    `vbf_score_cut`, `vbf_mjj_min`, `vbf_deta_min`: cuts of cat09vbf (also removed from cat95/80/65), None = no cut.
     """
-    if optimised_cuts:
-        cuts = dict(optimised_cuts)
+    if optimised_cuts or no_dnn_ggf_cat_cut:
+        # with only `no_dnn_ggf_cat_cut` there are no cut values: cat95/80/65/09vbf only need the DNN score names
+        cuts = dict(optimised_cuts) if optimised_cuts else {}
         cuts["score_ggf"] = "sig_bkg_dnn_score_ggFvsBKG"
         cuts["score_vbf"] = "sig_bkg_dnn_score_VBFvsBKG"
     else:
@@ -302,44 +364,59 @@ def _category_params(txbb_morph, region_setting, optimised_cuts, score_suffix):
         cuts["score_vbf"] = "boosted_bdt_vbf_score"
     cuts["score_ggf"] += score_suffix
     cuts["score_vbf"] += score_suffix
-    cuts["txbb_morph"] = txbb_morph
+    cuts["txbb_cdf_max_wp"] = txbb_cdf_max_wp
+    cuts["vbf_score_cut"] = float(vbf_score_cut)
+    cuts["vbf_mjj_min"] = None if vbf_mjj_min is None else float(vbf_mjj_min)
+    cuts["vbf_deta_min"] = None if vbf_deta_min is None else float(vbf_deta_min)
     return cuts
 
 
-def hh4b_boosted_category_1(txbb_morph=True, region_setting="50GeV", optimised_cuts=False, score_suffix=""):
-    return Cut(
-        name="hh4b_boosted_category_1" + score_suffix,
-        params=_category_params(txbb_morph, region_setting, optimised_cuts, score_suffix),
-        function=cuts_f.hh4b_boosted_category_1,
-    )
+def _boosted_category(name, function):
+    def make(region_setting="50GeV", optimised_cuts=False, no_dnn_ggf_cat_cut=False, score_suffix="", txbb_cdf_max_wp=0,
+             vbf_score_cut=0.9, vbf_mjj_min=400.0, vbf_deta_min=3.5):
+        return Cut(
+            name=name + score_suffix,
+            params=_category_params(region_setting, optimised_cuts, no_dnn_ggf_cat_cut, score_suffix, txbb_cdf_max_wp,
+                                    vbf_score_cut, vbf_mjj_min, vbf_deta_min),
+            function=function,
+        )
+    make.__name__ = name
+    return make
 
-def hh4b_boosted_category_vbf(txbb_morph=True, region_setting="50GeV", optimised_cuts=False, score_suffix=""):
-    return Cut(
-        name="hh4b_boosted_category_vbf" + score_suffix,
-        params=_category_params(txbb_morph, region_setting, optimised_cuts, score_suffix),
-        function=cuts_f.hh4b_boosted_category_vbf,
-    )
 
-def hh4b_boosted_category_2(txbb_morph=True, region_setting="50GeV", optimised_cuts=False, score_suffix=""):
-    return Cut(
-        name="hh4b_boosted_category_2" + score_suffix,
-        params=_category_params(txbb_morph, region_setting, optimised_cuts, score_suffix),
-        function=cuts_f.hh4b_boosted_category_2,
-    )
+hh4b_boosted_category_1 = _boosted_category("hh4b_boosted_category_1", cuts_f.hh4b_boosted_category_1)
+hh4b_boosted_category_vbf = _boosted_category("hh4b_boosted_category_vbf", cuts_f.hh4b_boosted_category_vbf)
+hh4b_boosted_category_2 = _boosted_category("hh4b_boosted_category_2", cuts_f.hh4b_boosted_category_2)
+hh4b_boosted_category_3 = _boosted_category("hh4b_boosted_category_3", cuts_f.hh4b_boosted_category_3)
+hh4b_boosted_background = _boosted_category("hh4b_boosted_background", cuts_f.hh4b_boosted_background)
+hh4b_boosted_category_95 = _boosted_category("hh4b_boosted_category_95", cuts_f.hh4b_boosted_category_95)
+hh4b_boosted_category_80 = _boosted_category("hh4b_boosted_category_80", cuts_f.hh4b_boosted_category_80)
+hh4b_boosted_category_65 = _boosted_category("hh4b_boosted_category_65", cuts_f.hh4b_boosted_category_65)
+hh4b_boosted_category_09vbf = _boosted_category("hh4b_boosted_category_09vbf", cuts_f.hh4b_boosted_category_09vbf)
 
-def hh4b_boosted_category_3(txbb_morph=True, region_setting="50GeV", optimised_cuts=False, score_suffix=""):
-    return Cut(
-        name="hh4b_boosted_category_3" + score_suffix,
-        params=_category_params(txbb_morph, region_setting, optimised_cuts, score_suffix),
-        function=cuts_f.hh4b_boosted_category_3,
-    )
 
-def hh4b_boosted_background(txbb_morph=True, region_setting="50GeV", optimised_cuts=False, score_suffix=""):
-    return Cut(
-        name="hh4b_boosted_background" + score_suffix,
-        params=_category_params(txbb_morph, region_setting, optimised_cuts, score_suffix),
-        function=cuts_f.hh4b_boosted_background,
-    )
+def _boosted_dnn_fit_category(name, function):
+    """Categories of the DNN fit with a single ggF category (catdnnvbf, catdnnggf), see `boosted_single_ggf_cat`.
+
+    `vbf_score_cut` is the cut on the VBF score (VBFvsBKG) that separates the two categories (optimised with
+    scripts/optimise_boosted_categories.py --dnn-fit), `vbf_mjj_min` / `vbf_deta_min` optional VBF jet pair cuts (None: no cut, the categories only depend on the DNN score)."""
+    def make(score_suffix="", vbf_score_cut=0.9, vbf_mjj_min=None, vbf_deta_min=None):
+        return Cut(
+            name=name + score_suffix,
+            params={
+                "score_vbf": "sig_bkg_dnn_score_VBFvsBKG" + score_suffix,
+                "vbf_score_cut": float(vbf_score_cut),
+                "vbf_mjj_min": None if vbf_mjj_min is None else float(vbf_mjj_min),
+                "vbf_deta_min": None if vbf_deta_min is None else float(vbf_deta_min),
+            },
+            function=function,
+        )
+    make.__name__ = name
+    return make
+
+
+hh4b_boosted_category_dnnvbf = _boosted_dnn_fit_category("hh4b_boosted_category_dnnvbf", cuts_f.hh4b_boosted_category_dnnvbf)
+hh4b_boosted_category_dnnggf = _boosted_dnn_fit_category("hh4b_boosted_category_dnnggf", cuts_f.hh4b_boosted_category_dnnggf)
 
 
 hh4b_boosted_signal_region = Cut(

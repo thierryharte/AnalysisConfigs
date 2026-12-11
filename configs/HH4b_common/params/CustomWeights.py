@@ -27,6 +27,14 @@ class SF_TXbb_fixed_multiple_wp(WeightWrapper):
         return correctionlib.CorrectionSet.from_file(path)
 
     def compute(self, events, size, shape_variation):
+        # Samples without the SF (config option txbb_sf_ttbar=False puts the ttbar samples here, see the boosted
+        # config templates): SF = 1, also for the up/down variations. Matched by prefix of the sample name.
+        skip_prefixes = self.params.get("txbb_sf_skip_samples", None) or []
+        if any(self.metadata["sample"].startswith(prefix) for prefix in skip_prefixes):
+            ones = np.ones(size, dtype=np.float64)
+            if shape_variation == "nominal":
+                return WeightData(name=self.name, nominal=ones, up=ones, down=ones)
+            return WeightData(name=self.name, nominal=ones)
         txbb_sf_file = self.params["jet_scale_factors"]["bbtagSF"][self.metadata["year"]]["bbtag_file"]["globalParT3"]
         cset = self._load_cset(txbb_sf_file)
         corr = cset["globalParT3_XbbVsQCD_b_multi_purities_2pt_bins_5purities"]

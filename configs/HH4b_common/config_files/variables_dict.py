@@ -121,6 +121,43 @@ variables_dict_fatjets = {
             )
         ],
     ),
+    "SubLeadingHiggsTXbbRescaledWP": HistConf(
+        [
+            Axis(
+                coll=f"HiggsSubLeading",
+                field="btagBBTXbb_rescaled_wp",
+                bins=6,
+                start=-0.5,
+                stop=5.5,
+                label=r"$TXbb_{H_2}$ rescaled WP",
+            )
+        ],
+    ),
+    # nominal working-point index of the leading Higgs (0 = below 0.65, ... 5 = above 0.99): all the bins, never merged
+    "LeadingHiggsTXbbWPs": HistConf(
+        [
+            Axis(
+                coll=f"HiggsLeading",
+                field="btagBBTXbb_5wp",
+                bins=6,
+                start=-0.5,
+                stop=5.5,
+                label=r"$TXbb_{H_1}$ nominal WP",
+            )
+        ],
+    ),
+    "LeadingHiggsTXbbRescaledWP": HistConf(
+        [
+            Axis(
+                coll=f"HiggsLeading",
+                field="btagBBTXbb_rescaled_wp",
+                bins=6,
+                start=-0.5,
+                stop=5.5,
+                label=r"$TXbb_{H_1}$ rescaled WP",
+            )
+        ],
+    ),
 }
 
 
@@ -1176,7 +1213,7 @@ def get_variables_dict_sig_bkg_score(transformed_bins, y="", boosted=False):
                     Axis(
                         coll="events",
                         field="sig_bkg_dnn_score_VBFvsBKG",
-                        bins=20,
+                        bins=1000,
                         start=0,
                         stop=1,
                         label="Signal vs Background DNN score VBFvsBKG",
@@ -1189,7 +1226,7 @@ def get_variables_dict_sig_bkg_score(transformed_bins, y="", boosted=False):
                     Axis(
                         coll="events",
                         field="sig_bkg_dnn_score_ggFvsBKG",
-                        bins=20,
+                        bins=1000,
                         start=0,
                         stop=1,
                         label="Signal vs Background DNN score ggFvsBKG",
@@ -1214,3 +1251,58 @@ def get_variables_dict_sig_bkg_score(transformed_bins, y="", boosted=False):
             storage="weight",
         )
     return score_histograms
+
+
+# Fit categories of the boosted DNN fit and the DNN score they are fitted in:
+#   - single ggF category (boosted_single_ggf_cat): catdnnvbf, catdnnggf
+#   - TXbb categories (boosted_no_ggf_cat_cut): cat09vbf, cat95, cat80, cat65
+DNN_FIT_CATEGORY_LAYOUTS = {
+    "single_ggf": {"catdnnvbf": "sig_bkg_dnn_score_VBFvsBKG", "catdnnggf": "sig_bkg_dnn_score_ggFvsBKG"},
+    "txbb": {"cat09vbf": "sig_bkg_dnn_score_VBFvsBKG", "cat95": "sig_bkg_dnn_score_ggFvsBKG",
+             "cat80": "sig_bkg_dnn_score_ggFvsBKG", "cat65": "sig_bkg_dnn_score_ggFvsBKG"},
+}
+DNN_FIT_CATEGORY_SCORES = {c: f for layout in DNN_FIT_CATEGORY_LAYOUTS.values() for c, f in layout.items()}
+# VBF category of each layout (its edges start at the VBF score cut)
+DNN_FIT_VBF_CATEGORIES = ("catdnnvbf", "cat09vbf")
+DNN_FIT_TRANSFORMED_SUFFIX = "_transformed"
+
+
+def dnn_fit_transformed_name(category):
+    """Name of the variable-width histogram of a fit category: <score>_transformed for the single-ggF layout (one score
+    per category), <score>_transformed_<category> for the TXbb layout (cat95/80/65 share the ggF score)."""
+    field = DNN_FIT_CATEGORY_SCORES[category]
+    if category in DNN_FIT_CATEGORY_LAYOUTS["single_ggf"]:
+        return field + DNN_FIT_TRANSFORMED_SUFFIX
+    return f"{field}{DNN_FIT_TRANSFORMED_SUFFIX}_{category}"
+
+
+def get_variables_dict_dnn_fit_transformed(edges):
+    """Variable-width ("transformed") histograms of the boosted fit scores, next to the fine (1000-bin) ones.
+
+    `edges`: {category: bin edges} of the DNN fit categories (catdnnvbf, catdnnggf or cat09vbf, cat95, cat80, cat65), e.g.
+    the optimised binning of scripts/optimise_boosted_categories.py --dnn-fit. Each category gets a histogram of its
+    score with its edges, named by `dnn_fit_transformed_name` (filled in every category like all histograms; only the
+    one of the category is used in the fit). The VBF one starts at the VBF score cut, lower values go to the underflow."""
+    histograms = {}
+    for category, bins in edges.items():
+        if category not in DNN_FIT_CATEGORY_SCORES:
+            raise ValueError(f"DNN fit binning: unknown category {category}, expected one of {sorted(DNN_FIT_CATEGORY_SCORES)}")
+        field = DNN_FIT_CATEGORY_SCORES[category]
+        bins = [float(e) for e in bins]
+        if len(bins) < 2 or any(b >= a for a, b in zip(bins[1:], bins[:-1])):
+            raise ValueError(f"DNN fit binning of {category}: edges must be increasing, got {bins}")
+        histograms[dnn_fit_transformed_name(category)] = HistConf(
+            [
+                Axis(
+                    coll="events",
+                    field=field,
+                    bins=bins,
+                    type="variable",
+                    start=bins[0],
+                    stop=bins[-1],
+                    label=f"{field} ({category} fit binning)",
+                )
+            ],
+            storage="weight",
+        )
+    return histograms

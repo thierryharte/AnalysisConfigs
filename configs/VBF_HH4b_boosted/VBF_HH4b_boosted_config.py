@@ -10,6 +10,7 @@ from pocket_coffea.lib.cut_functions import (
 from pocket_coffea.lib.calibrators.common.common import JetsCalibrator, default_calibrators_sequence
 from utils_configs.custom_calibrators import JetsSoftdropMassFieldCalibrator
 from pocket_coffea.lib.weights.common.common import common_weights
+from omegaconf import OmegaConf
 from pocket_coffea.parameters import defaults
 from pocket_coffea.parameters.cuts import passthrough
 from pocket_coffea.parameters.histograms import *
@@ -24,19 +25,24 @@ from configs.HH4b_common.config_files.configurator_tools import (
     DEFAULT_FATJET_COLUMNS,
     create_DNN_columns_list,
     define_categories,
-    define_preselection,
     get_columns_list,
     get_variables_dict,
+    get_boosted_vbf_score_cut,
     with_fw_momenta_columns,
 )
 from configs.HH4b_common.custom_weights import (
     bkg_morphing_dnn_weight,
+    bkg_morphing_dnn_weight_template,
 )
 from configs.HH4b_common.params.CustomWeights import SF_TXbb_fixed_multiple_wp
 from configs.VBF_HH4b_boosted.workflow import VBFHH4bProcessor
-from configs.HH4b_common.params.CustomWeights import SF_btag_fixed_multiple_wp, SF_TXbb_fixed_multiple_wp
 
 BASELINE = False
+# If True, use as preselection the full cumulative cutflow of VBF_HH4b_boosted_cutflow.py
+# (approach 1: MET filters -> jet veto map -> 0lep -> H1/H2 pT>250 -> A1 HLT -> H1 msd>50
+# -> H1 pT>300 -> TXbb -> mass) instead of the default boosted preselection.
+# Set with the config option `alignment_cutflow_preselection` (default False).
+CUTFLOW_PRESELECTION = config_options_dict["alignment_cutflow_preselection"]
 
 localdir = os.path.dirname(os.path.abspath(__file__))
 
@@ -50,7 +56,9 @@ defaults.register_configuration_dir("config_dir", localdir)
 year = ["2024"]
 parameters = defaults.merge_parameters_from_files(
     default_parameters,
-    f"{localdir}/../HH4b_common/params/object_preselection_{config_options_dict['approach']}_approach.yaml",
+    # with CUTFLOW_PRESELECTION, use the object definitions of VBF_HH4b_boosted_cutflow.py (H1/H2 choice, leptons, ...)
+    f"{localdir}/../HH4b_common/params/object_preselection_"
+    f"{'boosted_cutflow' if CUTFLOW_PRESELECTION else config_options_dict['approach']}_approach.yaml",
     f"{localdir}/../HH4b_common/params/triggers_boosted.yaml",
     f"{localdir}/../HH4b_common/params/variations.yaml",
     f"{localdir}/../HH4b_common/params/bbtag_AK8_sf_globalParT3.yaml",
@@ -59,6 +67,15 @@ parameters = defaults.merge_parameters_from_files(
     f"{localdir}/../HH4b_common/params/jets_calibration_regression_json.yaml",
     # f"{localdir}/../HH4b_common/params/jets_calibration_regression_json_onlyJEC.yaml",
     update=True,
+)
+
+# TXbb SF on ttbar: with the option txbb_sf_ttbar=False, SF_TXbb_fixed_multiple_wp (CustomWeights.py) returns 1
+# (nominal and up/down) for the samples starting with these prefixes
+OmegaConf.update(
+    parameters,
+    "txbb_sf_skip_samples",
+    [] if config_options_dict.get("txbb_sf_ttbar", True) else ["TTto"],
+    force_add=True,
 )
 
 config_options_dict["columns_exclude_weight_variations"] = ["lhe_scale", "lhe_pdf"]
@@ -85,7 +102,15 @@ variables_dict = get_variables_dict(
 FIT_VARIABLES = [
     "sig_bkg_dnn_score_VBFvsBKG",
     "sig_bkg_dnn_score_ggFvsBKG",
-    "HiggsSubLeading_mass"
+    # optimised binning (boosted_dnn_fit_binning)
+    "sig_bkg_dnn_score_VBFvsBKG_transformed",
+    "sig_bkg_dnn_score_ggFvsBKG_transformed",
+    # optimised binning of the TXbb categories (boosted_no_ggf_cat_cut), one histogram per category
+    "sig_bkg_dnn_score_VBFvsBKG_transformed_cat09vbf",
+    "sig_bkg_dnn_score_ggFvsBKG_transformed_cat95",
+    "sig_bkg_dnn_score_ggFvsBKG_transformed_cat80",
+    "sig_bkg_dnn_score_ggFvsBKG_transformed_cat65",
+    "SubLeadingHiggs_mass"
 ]
 # Every other variable: experimental variations only, no lhe_scale / lhe_pdf
 NON_THEORY_VARIATIONS = [
@@ -99,7 +124,24 @@ for variable_name, hist_conf in variables_dict.items():
         hist_conf.only_variations = NON_THEORY_VARIATIONS
 
 # Define the preselection to apply
-preselection = define_preselection(config_options_dict)
+if CUTFLOW_PRESELECTION:
+    # same order as cutflow_steps in VBF_HH4b_boosted_cutflow.py (keep in sync)
+    preselection_list = [
+        eventFlags,
+        cuts.hh4b_JetVetoMap,
+        cuts.hh4b_boosted_lepton_veto,
+        cuts.hh4b_boosted_cutflow_h1h2_pt250,
+        cuts.hh4b_boosted_cutflow_hlt,
+        cuts.hh4b_boosted_cutflow_h1_msd,
+        cuts.hh4b_boosted_cutflow_h1_pt300,
+        cuts.hh4b_boosted_cutflow_txbb,
+        cuts.hh4b_boosted_cutflow_mass,
+    ]
+else:
+    preselection_list = [eventFlags, cuts.hh4b_JetVetoMap, cuts.hh4b_boosted_2fatjets, cuts.hh4b_boosted_lepton_veto]
+# The boosted templates do not use `define_preselection`: the leading-jet TXbb floor is added here (strict >, all events, also region D and MC)
+if config_options_dict["boosted_lead_txbb_min"]:
+    preselection_list.append(cuts.hh4b_boosted_lead_txbb_min(config_options_dict["boosted_lead_txbb_min"]))
 
 
 # Define the samples to process
@@ -180,7 +222,8 @@ sample_list = (
 
 # Define the categories to save
 categories_dict = define_categories(
-    bkg_morphing_dnn=config_options_dict["bkg_morphing_dnn"],
+    # the *_postW categories need a morphing weight: the training one (bkg_morphing_dnn) or the template one (bkg_morphing_dnn_template)
+    bkg_morphing_dnn=bool(config_options_dict["bkg_morphing_dnn"] or config_options_dict["bkg_morphing_dnn_template"]),
     blind=config_options_dict["blind"],
     spanet=config_options_dict["spanet"],
     run2=config_options_dict["run2"],
@@ -197,11 +240,20 @@ categories_dict = define_categories(
     ggf_vbf_threshold=config_options_dict["ggf_vbf_threshold"],
     full_sideband=config_options_dict["boosted_full_sideband"],
     region_setting=config_options_dict["region_setting"],
-    lead_sublead=config_options_dict["lead_sublead"],
     optimised_cuts=config_options_dict["optimised_signal_cuts"],
     bdt_model=config_options_dict["bdt_model"],
     morphing_direction=config_options_dict["bkg_morphing_direction"],
+    txbb_wp_categories=config_options_dict["boosted_txbb_wp_categories"],
+    txbb_cdf_wps=bool(config_options_dict["txbb_cdf_wp_cuts"]),
+    cut_sub_above_lead=config_options_dict["cut_sub_above_lead"],
+    txbb_cdf_max_wp=config_options_dict["txbb_cdf_max_wp"],
     fit_sidebands=config_options_dict["boosted_fit_sidebands"],
+    no_dnn_ggf_cat_cut=config_options_dict["boosted_no_ggf_cat_cut"],
+    ef_bothhiggs_cut=config_options_dict["boosted_EF_bothHiggs_cut"],
+    single_ggf_cat=config_options_dict["boosted_single_ggf_cat"],
+    vbf_score_cut=get_boosted_vbf_score_cut(config_options_dict),
+    vbf_mjj_min=config_options_dict["boosted_vbf_mjj_min"],
+    vbf_deta_min=config_options_dict["boosted_vbf_deta_min"],
 )
 
 if BASELINE:
@@ -267,7 +319,7 @@ else:
                 # "JetGoodVBF": ["pt", "eta", "phi", "mass"],
                 # "JetGoodCloseToFatJet": ["pt", "eta", "phi", "mass"],
                 "JetGoodVBFGood": ["pt", "eta", "phi", "mass"],
-                "events": ["HT_jetJetGoodVBF", "HT_jetJetGood", "nJetGood", "event", "mjjJetGoodVBFGood", "detaJetGoodVBFGood", "HiggsLeadingByHiggsSubLeadingPt", "era", "nJetGoodVBFGood"],
+                "events": ["HT_jetJetGoodVBF", "HT_jetJetGood", "nJetGood", "event", "mjjJetGoodVBFGood", "detaJetGoodVBFGood", "HiggsLeadingByHiggsSubLeadingPt", "era", "nJetGoodVBFGood", "nJetGoodVBF"],
                 # "JetGoodVBFNearHiggsLeading": ["pt", "eta", "phi", "mass"],
                 # "JetGoodVBFNearHiggsSubLeading": ["pt", "eta", "phi", "mass"],
                 # "FatJetGoodSelected": ["pt", "eta", "phi", "msoftdrop", "mass_orig", "mass", "btagBBTXbb"],
@@ -279,6 +331,29 @@ else:
             },
             not config_options_dict["save_chunk"],
         )
+        # rescaled TXbb working-point index (CDF or linear rescaling, merged with txbb_cdf_max_wp), the one used by the cuts and the DNNs
+        column_list += get_columns_list(
+            {"HiggsLeading": ["btagBBTXbb_rescaled_wp"], "HiggsSubLeading": ["btagBBTXbb_rescaled_wp"]},
+            not config_options_dict["save_chunk"],
+        )
+        if config_options_dict["txbb_cdf_wp_cuts"]:
+            # CDF-rescaled (quantile-mapped) TXbb working points, unmerged, subleading Higgs only
+            column_list += get_columns_list(
+                {"HiggsSubLeading": ["btagBBTXbb_CDF_rescaled_WPs"]},
+                not config_options_dict["save_chunk"],
+            )
+        if config_options_dict["txbb_cdf_wp_cuts"] or config_options_dict["cut_sub_above_lead"] or config_options_dict["txbb_cdf_max_wp"]:
+            # nominal working-point index of the leading Higgs (0..5, never merged, used by `cut_sub_above_lead` and as DNN input);
+            column_list += get_columns_list(
+                {"HiggsLeading": ["btagBBTXbb_5wp"]},
+                not config_options_dict["save_chunk"],
+            )
+        if config_options_dict["txbb_cdf_wp_cuts_leading"]:
+            # CDF-rescaled TXbb working points of the leading Higgs (applied by region)
+            column_list += get_columns_list(
+                {"HiggsLeading": ["btagBBTXbb_CDF_rescaled_WPs"]},
+                not config_options_dict["save_chunk"],
+            )
         if config_options_dict["bdt_model"]:
             column_list += get_columns_list(
                 {"events": [
@@ -332,17 +407,32 @@ for sample in sample_list:
                 and "postW" in category
                 else []
             )
+            + (
+                # template weight next to the training weight (the `weight` column), data only
+                get_columns_list({"events": ["bkg_morphing_dnn_weight_template"]})
+                if "DATA" in sample
+                and config_options_dict["bkg_morphing_weight_mode"] == "both"
+                and "postW" in category
+                else []
+            )
         )
 
 # Define the weights to apply
 bysample_bycategory_weight_dict = {}
 for sample in sample_list:
-    if "DATA" in sample:
+    # The morphing weight goes on data in the `*_postW` categories and, with `bkg_morphing_ttbar_postW`, also on the
+    # ttbar MC (on top of its MC weights), so that the morphed ttbar can be subtracted from the morphed data
+    # (build_datacards.py --subtract-morphed-ttbar, plot_2bMorphedvs4b.py --subtract-morphed-ttbar)
+    if "DATA" in sample or (config_options_dict.get("bkg_morphing_ttbar_postW", False) and sample.startswith("TTto")):
         bysample_bycategory_weight_dict[sample] = {"inclusive": [], "bycategory": {}}
         for category in categories_dict.keys():
             if "postW" in category:
+                # "template": the category weight (histograms and `weight` column) is the template weight and the
+                # training weight is not used; "training" and "both": the training weight
                 bysample_bycategory_weight_dict[sample]["bycategory"][category] = [
-                    "bkg_morphing_dnn_weight"
+                    "bkg_morphing_dnn_weight_template"
+                    if config_options_dict["bkg_morphing_weight_mode"] == "template"
+                    else "bkg_morphing_dnn_weight"
                 ]
 
 cfg = Configurator(
@@ -376,10 +466,10 @@ cfg = Configurator(
     workflow=VBFHH4bProcessor,
     workflow_options=config_options_dict,
     skim=cuts.skimming_cut_list(config_options_dict),
-    preselections=[eventFlags, cuts.hh4b_JetVetoMap, cuts.hh4b_boosted_2fatjets, cuts.hh4b_boosted_lepton_veto],  # preselection,
+    preselections=preselection_list,
     categories=categories_dict,
     weights_classes=common_weights
-    + [bkg_morphing_dnn_weight, SF_TXbb_fixed_multiple_wp],
+    + [bkg_morphing_dnn_weight, bkg_morphing_dnn_weight_template, SF_TXbb_fixed_multiple_wp],
     weights={
         "common": {
             "inclusive": [
@@ -391,7 +481,7 @@ cfg = Configurator(
                 "sf_partonshower_fsr",
                 "lhe_scale",
                 "lhe_pdf",
-                # "sf_txbb_fixed_multiple_wp"
+                "sf_txbb_fixed_multiple_wp"
                 # "sf_trigger_prescale" / "trigger_scale_factor"
             ],
             "bycategory": {},
@@ -412,7 +502,7 @@ cfg = Configurator(
                     "sf_partonshower_fsr",
                     "lhe_scale",
                     "lhe_pdf",
-                    # "sf_txbb_fixed_multiple_wp",
+                    "sf_txbb_fixed_multiple_wp",
                     # "trigger_scale_factor"
                 ],
                 "bycategory": {},
@@ -422,8 +512,8 @@ cfg = Configurator(
         },
         "shape": {
             "common": {
-                # "inclusive": ["jet_calibration"]
-                "inclusive": []
+                "inclusive": ["jet_calibration"]
+                # "inclusive": []
                 },
             }
     },

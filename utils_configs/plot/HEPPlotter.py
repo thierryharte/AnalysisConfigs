@@ -671,6 +671,8 @@ class HEPPlotter:
                     "stack": stack,
                 }
             )
+            if style.get("linestyle"):
+                kwargs["linestyle"] = style["linestyle"]
 
             self._color_handler(histtype, style, kwargs)
 
@@ -1205,6 +1207,7 @@ class HEPPlotter:
                 color=color,
                 edges=style.get("edges_ratio", True),
                 linewidth=style.get("linewidth", 2),
+                linestyle=style.get("linestyle", "-"),
             )
 
     def _plot_graph_ratio(

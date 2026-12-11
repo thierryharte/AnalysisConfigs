@@ -53,7 +53,6 @@ These options only matter for the boosted analysis (see also the tables in the
 | --- | --- |
 | `boosted`, `boosted_presel`, `approach: "boosted"` | Switch on the boosted analysis (FatJet collections, boosted preselection and categories). |
 | `region_setting` | Size of the signal and control regions (`"40GeV"` or `"50GeV"`). |
-| `lead_sublead` | Higgs candidate whose mass defines the mass signal region and sideband (`"lead"` or `"sublead"`). |
 | `boosted_full_sideband` | Use the full mass sideband instead of only the lower one. |
 | `bkg_morphing_direction` | Direction of the background morphing in the ABCD plane, `"btag"` (default) or `"mass"`. See [ABCD regions and morphing direction](#abcd-regions-and-morphing-direction). |
 | `TXbb_order` | Order the `FatJetGood` collection by `btagBBTXbb`. |
@@ -73,13 +72,14 @@ Which categories are defined depends on which models are in the config:
 
 ### ABCD regions and morphing direction
 
-The ABCD plane is defined by the TXbb of the subleading Higgs candidate and by the mass of the Higgs candidate
-chosen with `lead_sublead` (thresholds for `region_setting` `"40GeV"` / `"50GeV"`):
+The ABCD plane is defined by the TXbb of the subleading Higgs candidate and by the mass of the leading Higgs candidate
+(thresholds for `region_setting` `"40GeV"` / `"50GeV"`):
 
 |  | mass sideband (40 / 50 GeV below the window) | mass window (110–155 / 100–150 GeV) |
 | --- | --- | --- |
 | **TXbb > 0.8 / 0.65** | C: `boosted_signal_sideband_region_C` | D: `boosted_signal_region_D` (signal region) |
 | **TXbb < 0.8 / 0.65** | A: `boosted_control_sideband_region_A` | B: `boosted_control_region_B` |
+Additionally, ttbar sideband regions F (low txbb region) and E (ttbar sideband) are defined. They will be relevant later and sit at 150 - 200 GeV H1 mass.
 
 With `boosted_full_sideband`, the sideband covers both sides of the mass window.
 
@@ -92,6 +92,187 @@ is set by the `bkg_morphing_direction` option and has to match how the model was
 | `"mass"` | A &rarr; B (along mass) | C | `boosted_signal_sideband_region_C_postW` |
 
 `boosted_control_sideband_region_A_postW` is always created, to check the training closure.
+
+### Rescaled TXbb: `btagBBTXbb_rescaled_wp`
+
+Everything downstream of the rescaled TXbb (category cuts, `txbbwp<i>` bins, `cut_sub_above_lead`, saved columns, histograms
+`SubLeadingHiggsTXbbRescaledWP` / `LeadingHiggsTXbbRescaledWP` and the DNN input dicts) reads ONE field of `HiggsLeading` / `HiggsSubLeading`,
+`btagBBTXbb_rescaled_wp`, whatever the rescaling (`VBFHH4bProcessor.define_rescaled_wp`):
+
+| | subleading Higgs | leading Higgs |
+| --- | --- | --- |
+| default (linear) | `btagBBTXbb_morph_5wp` | `btagBBTXbb_morph_5wp` |
+| `txbb_cdf_wp_cuts` | `btagBBTXbb_CDF_rescaled_WPs` | `btagBBTXbb_morph_5wp`, or the by-region CDF index with `txbb_cdf_wp_cuts_leading` |
+| `txbb_cdf_max_wp` | the above, with the WPs from `txbb_cdf_max_wp` on merged | never merged |
+
+The two source fields stay available, unmerged. The category cuts do not need to know the rescaling: a cut on a working point
+`WP_k` is `rescaled_wp > k` (identical to `txbb > WP_k`, in C/D the index is the nominal one), a cut between working points uses
+the continuous linear `btagBBTXbb_morph` (equal to the nominal TXbb in C/D), which is refused at config time with `txbb_cdf_wp_cuts`.
+Note: a morphing model only makes sense with the rescaling it was trained with, the field name does not tell them apart.
+
+### Quantile-mapped TXbb working points (optional, 50GeV)
+
+The TXbb shape is not used in the morphing, only its working-point (WP) index. The nominal rescaling of the low-TXbb
+regions (A, B) is the linear `btagBBTXbb_morph`. As an alternative, `btagBBTXbb_CDF_rescaled_WPs` (subleading Higgs
+only) maps the WPs of C onto A by quantile: the cuts in A are the TXbb values at the percentiles of the WPs
+(0.8, 0.95, 0.975, 0.99) in C, so the fraction of A in each WP bin equals the one of C. The lowest WP (0.65) is the
+lower edge of C and needs no cut. The column has the same 0&ndash;5 scale as `btagBBTXbb_morph_5wp`: in C and D it is the
+nominal WP index, in A and B it is `1 + number of cuts exceeded`.
+
+It takes two passes, because the cuts are derived from the data in A and C (the nominal TXbb in these regions does not
+depend on the option):
+
+1. Run the ABCD regions without the option (step 1).
+2. Find the cuts:
+
+   ```bash
+   python scripts/find_txbb_cdf_wp_cuts.py -i <output_dir> -o <cuts_dir>
+   ```
+
+   This writes `txbb_cdf_wp_cuts.json` (with the percentiles and cuts), a CDF plot, and logs the fraction of A and C
+   in each WP bin, for the quantile map and for the linear morph.
+3. Add `"txbb_cdf_wp_cuts": "<cuts_dir>/txbb_cdf_wp_cuts.json"` to the config options and rerun. The column
+   `HiggsSubLeading_btagBBTXbb_CDF_rescaled_WPs` is then saved next to `btagBBTXbb_morph_5wp`, and `btagBBTXbb_rescaled_wp` is the CDF index.
+
+Shortcut without the second PocketCoffea pass: `scripts/add_txbb_cdf_columns.py <save_chunk dir>` derives the cuts from the DATA
+parquet files of A and C (same quantile map), adds `HiggsSubLeading_btagBBTXbb_CDF_rescaled_WPs`, overwrites `HiggsSubLeading_btagBBTXbb_rescaled_wp`
+(capped with `--txbb-cdf-max-wp`, default 3), adds `HiggsLeading_btagBBTXbb_5wp`, applies the `cut_sub_above_lead` cut to the `boosted_control`
+categories (off with `--no-lead-ge-sub`) and merges the chunks (as `merge_parquet_chunks.py`) into `<save_chunk dir>_cdfadded`, which is the
+input of the morphing training. The input is only read. The initial run has to be made with `cut_sub_above_lead: False` (otherwise A, B, F are
+already cut with the linear index); the runs applying the models need the printed `txbb_cdf_wp_cuts` inline, `cut_sub_above_lead: True` and the
+same `txbb_cdf_max_wp`. Use `--cuts <json>` to reuse existing cuts, `--derive-only` to only derive them.
+
+Setting the option thus switches everything downstream of the subleading-Higgs TXbb to the CDF index, in all four regions
+(A, B, C, D), so that neither the linear morph nor the TXbb shape is used:
+
+- the `txbbwp<i>` bins (`hh4b_boosted_TXbb_bin`) and the signal/background categories (`hh4b_boosted_category_*`,
+  `hh4b_boosted_background_*`) cut on the WP index. A cut `txbb > WP_k` becomes `index > k`, `txbb < WP_k` becomes
+  `index <= k`, and the bin `(EDGES[i], EDGES[i+1]]` becomes `index == i + 1`. The TXbb cuts of the categories
+  (`txbb_c1`, `txbb_vbf`, `txbb_c2a` of `optimised_signal_cuts`) must therefore be working points
+  (0.8, 0.95, 0.975, 0.99), otherwise building the config raises an error. The default cuts of `_get_params` are not
+  working points, so `optimised_signal_cuts` is required. `old_wp_def` must be `False`.
+- the morphing DNN has to be trained with the new variable: use `bkg_morphing_boosted_dnn_input_variables_other_group_txbb_cdf_wp`
+  (subleading `btagBBTXbb_rescaled_wp`, leading nominal `btagBBTXbb`, neither digitised nor morphed). In ML_pytorch
+  the input file is `bkg_morphing_dnn_boosted_bdt_inputs_50GeV_wps_cdf` and the training yml
+  `configs/hh4b_bkg_reweighting/boosted_vbf/..._lower_band_txbbwps_cdf.yml`, with the outputs of this step as `data_dirs`.
+  A model trained with the linear rescaling cannot be used: `btagBBTXbb_rescaled_wp` has a different meaning in A.
+- `scripts/optimise_boosted_categories.py --txbb-cdf` uses the rescaled index for the QCD estimate (B_postW), which must be the CDF one.
+
+The config `boosted_other_group_50GeV_lower_sideband_txbbwps_cdf_model.py` is the second pass: it needs the
+retrained morphing model (without it, only the ABCD regions are defined). Without the option, nothing changes.
+
+#### Leading TXbb untouched: merged top working points and `cut_sub_above_lead` (optional)
+
+With the marginal subleading map and the nominal leading TXbb, most of A has a leading working-point index below the subleading
+one (72.7% of the DATA events of A; 65% of A has leading TXbb below 0.65, which C and D never have, because there the jets are
+ordered by TXbb and the leading TXbb is at least the subleading one). Two options handle this without touching the leading TXbb:
+
+- `cut_sub_above_lead` (default `False`; linear mode if `txbb_cdf_wp_cuts` is empty, see below): in the control regions A and B (all categories with
+  `boosted_control` in the name) remove the events whose nominal leading index `HiggsLeading btagBBTXbb_5wp` is below the rescaled
+  subleading index `btagBBTXbb_rescaled_wp` (cut `hh4b_boosted_lead_ge_sub`). C and D are not cut (the cut would remove nothing there).
+- `txbb_cdf_max_wp` (default `0` = off, 2..5; linear mode if `txbb_cdf_wp_cuts` is empty, see below): the rescaled index of the SUBLEADING Higgs is capped,
+  `btagBBTXbb_rescaled_wp = min(index, txbb_cdf_max_wp)` (`define_rescaled_wp`, applied in `build_boosted_variables`; the source columns and the
+  leading Higgs are never merged: its nominal index `HiggsLeading btagBBTXbb_5wp` (0..5, saved and histogrammed as `LeadingHiggsTXbbWPs` when
+  `txbb_cdf_wp_cuts` is set) and its continuous TXbb keep all their bins, and the cut
+  `cut_sub_above_lead` compares the unmerged leading index with the merged subleading one). With 3 the
+  WPs 0.95, 0.975, 0.99 are merged into one bin (index 1, 2, 3), which gives the top bin usable statistics (in C 235 events instead of
+  201 / 31 / 3). The 4 cuts of `txbb_cdf_wp_cuts` are kept. Then the category cuts can only sit on the WPs 0.8, 0.95 (the
+  config raises otherwise), and the `txbbwp<i>` closure categories are `txbbwp0, 1, 2` with `txbbwp2` = (0.95, 1.0]. Not combinable
+  with `txbb_cdf_wp_cuts_leading`.
+
+Example: `config_files/boosted_other_group_50GeV_lower_sideband_txbbwps_nomet_cdf_merged3_leadge.py` (initial run, from the `_nomet_alex`
+config, DNN dict `..._txbb_cdf_wp_nomet`: the only TXbb inputs are working-point indices, the nominal leading index
+`HiggsLeading btagBBTXbb_5wp` (1..5 after the cut, 5 bins) and the merged subleading CDF index (1..3), no MET, 39 variables). On the DATA of A
+(552,596 events) the cut keeps 151,030 events (27.3%): subleading index 1 / 2 / 3 = 107,874 / 42,617 / 539 (71.43 / 28.22 / 0.36%), against
+70.27 / 28.63 / 1.06% in C. The 4 cuts were derived on all of A, so after the cut the top bin of A is below the one of C: re-derive them on
+the cut sample if that matters.
+
+Plots: `scripts/plot_boosted_signal_regions.py -r txbbwp` reads `txbb_cdf_max_wp` from the `config.json` of the input directory (override
+with `--txbb-max-wp`, `0` = no merging), so for a merged run it plots `txbbwp0, 1, 2` and labels the last bin `0.95 < TXbb ≤ 1.0`
+(asking for a higher bin raises an error). `scripts/plot_2bMorphedvs4b.py` needs no option: a working-point index column
+(`HiggsSubLeading_btagBBTXbb_rescaled_wp`) gets one bin per value found in the data, i.e. 3 bins for the merged column.
+
+#### Linear mode: the same two options with the linear rescaling (`txbb_cdf_wp_cuts` empty)
+
+With `txbb_cdf_wp_cuts` empty, `txbb_cdf_max_wp` and `cut_sub_above_lead` act on the linear rescaling instead of the quantile map: the subleading index
+is `btagBBTXbb_rescaled_wp` = `HiggsSubLeading btagBBTXbb_morph_5wp` (the working points applied to the linearly stretched `btagBBTXbb_morph`,
+[0.05, 0.65] -> [0.65, 1.0]; the nominal index in C, D), capped by `txbb_cdf_max_wp`, and `hh4b_boosted_lead_ge_sub` compares the nominal leading index
+with it. The category cuts on working points use the same index, `txbbwp0, 1, 2` with the top bin (0.95, 1.0]. `old_wp_def=True` raises. `HiggsLeading btagBBTXbb_5wp`
+is saved when either option is set. A raw TXbb of exactly float32(0.05) gives morph = 0.65, which is not above the first WP, so index 0 (13 events in the
+DATA of A, none in C): the check script counts them.
+Example: `config_files/boosted_other_group_50GeV_lower_sideband_txbbwps_nomet_linear_merged3_leadge.py` (+ `_model.py`), DNN dict
+`..._txbb_linear_wp_nomet` (an alias of `..._txbb_cdf_wp_nomet`: both read `btagBBTXbb_rescaled_wp`), chain script `waiter/run_nomet_linear_merged3_leadge_pipeline.sh`,
+check `waiter/check_initial_output_linear.py`. Predicted from the cached DATA of A (552,596 events, saved TXbb): the cut keeps 158,939 events (28.8%),
+merged index 0 / 1 / 2 / 3 = 13 / 131,378 / 26,316 / 1,232 (82.7 / 16.6 / 0.78% of the kept events with index >= 1), against 70.27 / 28.63 / 1.06% in C.
+
+#### Leading Higgs (optional, `txbb_cdf_wp_cuts_leading`)
+
+Feeding the continuous leading-Higgs TXbb to the morphing DNN lets it separate A from C almost perfectly: region C has no
+event with leading TXbb below 0.65, while 65% of A has. Most A events then get a weight close to 0 and the high-WP bins
+are left with a handful of effective events. The same idea can be applied to the leading Higgs, so that the model only sees
+working-point indices of both Higgs candidates. A quantile map of the leading TXbb alone (marginal) is not enough: it does not
+preserve the joint occupancy of (leading index, subleading index). In C the leading index is never below the subleading one;
+in the mapped A it is for 0.67% of the events, and 55% of the A events with subleading index >= 3 sit in cells that are empty in C.
+The map is therefore conditional on the subleading index `s` (1..5), with one row of leading cuts per `s` and no pooling:
+
+1. Cuts: `python scripts/find_txbb_cdf_wp_cuts.py -i <output_dir> -o <cuts_dir> --higgs leading --conditional --subleading-cuts <subleading json> [--bootstrap 200]`
+   (same input as for the subleading Higgs; it writes `txbb_cdf_wp_cuts_leading_cond.json` and a 5-panel plot). For each `s`
+   the percentiles of the leading WPs (0.8, 0.95, 0.975, 0.99) are those of the leading TXbb in C restricted to `s`, and the cuts are
+   the leading TXbb values at the same percentiles in A restricted to `s`. `s` is the nominal index in C and `1 + number of
+   subleading cuts exceeded` in A. A percentile of 0 (the WP lies below every leading TXbb that C can have for this `s`, because the
+   leading TXbb is at least the subleading one) is stored as the sentinel `-1`, which every event exceeds, so the leading index is
+   at least `s` by construction. The script prints the joint occupancy of C and of A with the marginal and with the conditional map,
+   the leading fractions given `s`, the number of events in C and A per `s` (it warns if C has fewer than `--min-events-c`) and,
+   with `--bootstrap`, the spread of the cuts. `--subleading-groups "1;2;3,4,5"` would pool subleading indices (not used).
+   Without `--conditional` the script writes the marginal `txbb_cdf_wp_cuts_leading.json` (flat `cuts_A`).
+2. Set `"txbb_cdf_wp_cuts_leading"` (path or dict) next to `txbb_cdf_wp_cuts`, which it requires. The nested `cuts_A` has 5 rows
+   (subleading index 1..5) of 4 cuts and stores the `subleading_cuts_A` it was derived with; the workflow raises if they differ
+   from `txbb_cdf_wp_cuts`. A flat `cuts_A` (4 cuts) is still accepted and gives the marginal map. The column
+   `HiggsLeading_btagBBTXbb_CDF_rescaled_WPs` is then defined and saved.
+
+The map is applied **by region**, not by value: the leading TXbb in A and B reaches 1 and overlaps the range of C and D. The region
+is decided by the subleading TXbb (`<= 0.65`: A, B; same predicate as for the subleading column). In A and B the index is
+`(TXbb >= 0.05) + number of the cuts of the row s exceeded`, in C and D it is the nominal WP index. It replaces the by-value field that
+`HiggsLeading` inherits from the FatJet (a DNN dict using `["HiggsLeading", "btagBBTXbb_CDF_rescaled_WPs"]` raises unless the option is set),
+and it is `HiggsLeading btagBBTXbb_rescaled_wp`. Without the option `HiggsLeading btagBBTXbb_rescaled_wp` is the linear index.
+
+Statistics: C has about 15.5k / 6.3k / 200 / 31 / 3 events at subleading index 1..5, so the rows `s = 4` (one estimated cut) and
+`s = 5` (no estimated cut: every A event with `s = 5` gets leading index 5, as in C) are statistically limited; the `s = 3` cuts have
+a bootstrap spread of about 0.01 and the `s = 4` cut of about 0.03. The closure is A to C by construction, the transfer B to D is not tested.
+
+The morphing DNN input dict is `bkg_morphing_boosted_dnn_input_variables_other_group_txbb_cdf_wp_both` (ML_pytorch:
+`bkg_morphing_dnn_boosted_bdt_inputs_50GeV_wps_cdf_both`, training yml `..._lower_band_txbbwps_cdf_both.yml`). The configs are
+`boosted_other_group_50GeV_lower_sideband_txbbwps_cdf_both.py` (initial run) and `..._cdf_both_model.py` (second pass), both with the
+conditional cuts inline, and `/work/zhiheng/BoostedAnalysis/waiter/run_cdf_both_pipeline.sh` chains initial run, training and application
+(`check_initial_output_both.py` checks the two CDF columns of the initial output).
+The existing `_cdf` configs and their trained model are unchanged.
+
+#### Production chain "nomet + conditional CDF" (unattended, tmux)
+
+`/work/zhiheng/BoostedAnalysis/waiter/run_nomet_cdf_cond_pipeline.sh` runs the whole chain, built from
+`boosted_other_group_50GeV_lower_sideband_txbbwps_nomet_alex.py` (no MET inputs) with the quantile-mapped working points of both Higgs
+candidates (subleading `txbb_cdf_wp_cuts`, leading conditional `txbb_cdf_wp_cuts_leading`). It stops at the first failure and retries nothing.
+
+| stage | what | output |
+|---|---|---|
+| 1 | initial run `boosted_..._txbbwps_nomet_cdf_cond.py`, then `check_initial_output_both.py` and `check_cuts_consistency.py` (the inline cuts must be those of the data of this run) | `Out/boosted_other_group_50GeV_lower_sideband_txbbwps_nomet_cdf_cond_initial` |
+| 2 | 20-fold morphing-DNN training in Slurm (`..._nomet_cdf_cond_patience15.yml`: 39 inputs, patience 15, lr 1e-3, ttbar subtraction, median over the folds) | `ML_pytorch/out/1e-3_e20drop95_..._txbbwps_nomet_cdf_cond_patience15` |
+| 3 | run that applies the trained DNN (`boosted_..._nomet_cdf_cond_model.py`, also the closure categories per TXbb working point) | `Out/boosted_other_group_50GeV_lower_sideband_txbbwps_nomet_cdf_cond_model` |
+| 4 | closure plots: `plot_2bMorphedvs4b.py --boosted --skip-signal-region` and `plot_boosted_signal_regions.py -r txbbwp` | `plots_2bVS4b_sum_weights/`, `plots_boosted_TXWP/` in the model output folder |
+
+Both workflow stages use the template `VBF_HH4b_boosted_config_sf.py`: it is the nominal template with the TXbb working-point scale factor
+`sf_txbb_fixed_multiple_wp` switched on (common weight and variation). The nominal template does not apply this SF (the two lines are commented
+out), and `VBF_HH4b_boosted_config_with_syst.py` applies it together with the `jet_calibration` shape variations. The SF is applied to the MC only
+and, since the merge of Thierry's changes, only to truth b/bb jets (`hadronFlavour == 5`).
+
+Start it in tmux (the session survives logging out) and restart from a stage with `START_STAGE`:
+
+```bash
+tmux new-session -d -s nomet_cdf_cond 'bash /work/zhiheng/BoostedAnalysis/waiter/run_nomet_cdf_cond_pipeline.sh; exec bash'
+tmux attach -t nomet_cdf_cond                                  # look at it (detach with ctrl-b d)
+tail -f /work/zhiheng/BoostedAnalysis/waiter/run_nomet_cdf_cond_pipeline.log   # progress of the stages
+START_STAGE=3 bash .../run_nomet_cdf_cond_pipeline.sh          # restart from stage 3
+```
 
 ## 0. Datasets and skimming
 
@@ -345,8 +526,9 @@ pocket-coffea merge-outputs -o output_all.coffea output_*.coffea -f
 Build the datacards from the merged output with [`build_datacards.py`](../../scripts/build_datacards.py) in boosted
 mode (`-b`). The binning options depend on the fit variable and are worth tuning:
 
+With rate parameters, ttbar sideband merged, 0.3 relative error on histograms, number of bins maximal 20. The `-ndnn` is for a different style of signal regions, where the cuts are done only along `H2_txbb` and only the vbf region is defined differently. The signal regions are then `cat09vbf`, `cat95`, `cat80`, `cat65`.
 ```bash
-python /work/tharte/datasets/AnalysisConfigs_bossted_dev/scripts/build_datacards.py -b -i ./output_all.coffea -o datacards_03unc -mu 0.3 -my 1
+python /work/tharte/datasets/AnalysisConfigs_bossted_dev/scripts/build_datacards.py -b -i ./output_all.coffea -o datacards_20bins_03unc -mu 0.3 -my 1 -fs -rp -ndnn -mt all -mts -nb 20
 ```
 
 - `-mu`: merge adjacent bins until the relative statistical uncertainty of the total background in every bin is at
@@ -390,7 +572,7 @@ cd <output_dir>/datacards/<fit_variable>
 
 ### Merge the datacards
 ```bash
-combineCards.py catvbf=HH4b_merged_catvbf_run3.txt cat1=HH4b_merged_cat1_run3.txt cat2=HH4b_merged_cat2_run3.txt cat3=HH4b_merged_cat3_run3.txt > datacard_combined_HH4b_merged.txt
+combineCards.py qcd_cat09vbf=HH4b_qcdsb_cat09vbf_run3.txt qcd_cat95=HH4b_qcdsb_cat95_run3.txt qcd_cat80=HH4b_qcdsb_cat80_run3.txt qcd_cat65=HH4b_qcdsb_cat65_run3.txt ttsb=HH4b_ttsb_merged_run3.txt cat65=HH4b_merged_cat65_run3.txt cat80=HH4b_merged_cat80_run3.txt cat95=HH4b_merged_cat95_run3.txt cat09vbf=HH4b_merged_cat09vbf_run3.txt > datacard_combined_HH4b_merged.txt
 ```
 
 
@@ -435,4 +617,248 @@ combine -M AsymptoticLimits -d datacard_boosted.root -m 125 --run blind \
   --setParameters r_gghh=1,r_qqhh=1,kl=1,kt=1,CV=1,C2V=1 \
   --freezeParameters r_gghh,r_qqhh,kl,kt,CV,C2V,allConstrainedNuisances \
   --freezeNuisanceGroups autoMCStats -n .mu_statonly
+```
+
+### Check rate parameters
+This can be edited if signal region is to be ignored. I am normally checking with signal region, but it might be a concern. No matter, we are doing a background-only fit here, so this should be okay:
+This is building on top of the merged datacards and the generated workspace (both of which determine, which regions are to be used):
+
+Background-only fit (setting all parameters to 0  gives same result)
+```bash
+combine -M FitDiagnostics -d datacard_HH4b_merged.root -m 125 \
+  --redefineSignalPOIs r \
+  --setParameters r_gghh=1,r_qqhh=1,kl=1,kt=1,CV=1,C2V=1 \
+  --freezeParameters r_gghh,r_qqhh,kl,kt,CV,C2V \
+  --skipSBFit --cminDefaultMinimizerStrategy 0 \
+  -n .SBonly
+```
+Get Postfit shapes:
+```
+PostFitShapesFromWorkspace -w datacard_HH4b_merged.root \
+  -d datacard_combined_HH4b_merged.txt \
+  --output postfit_shapes.root -m 125 \
+  -f fitDiagnostics.SBonly.root:fit_b --postfit --sampling \
+  --freeze r=0,r_gghh=1,r_qqhh=1,kl=1,kt=1,CV=1,C2V=1
+```
+For the last part, we need only root, so no `cmsenv` (also choos path as needed):
+```
+python3 /work/tharte/datasets/AnalysisConfigs_bossted_dev/scripts/plot_sideband_postfit.py postfit_shapes.root -o plots_cat65_inclusive       --inclusive cat95 cat80 cat65 cat09vbf --fitdiag fitDiagnostics.SBonly.root
+```
+
+
+
+# Alternative quicker runs (only 2 times PocketCoffea instead of 4 times)
+To improve the speed for our workflow, two scripts were altered, that can save two PocketCoffea runs in between.
+The altered workflow follows these steps:
+
+## Run PocketCoffea without model
+First we need the initial cutflow down to the regions A, B, C, D, E and F.
+For this we run pocket-coffea as always (following just an example, of course, the paths need to be adjusted):
+```bash
+run_pocket_coffea boosted_dnn_fit_thierry_kfold_sigbkg_cdf_negweights.py VBF_HH4b_boosted_config.py params/t3_run_options.yaml /work/tharte/datasets/samples_vbf_boosted/other_group/1_16_23_aligned_cutflow_cdf_no_model
+```
+
+## Add CDF reweighted H2 txbb
+This step can be skipped if only the linear reweighting of H2 is desired. Otherwise, we want to calculate the quantiles and add them to our files (changing pocket-coffea output) and also add them to the future configs:
+This file needs to point only to the pnfs files. It will create a new set of files in the same path, but with `_cdfadded` suffix:
+```bash
+python scripts/add_txbb_cdf_columns.py /pnfs/psi.ch/cms/trivcat/store/user/tharte/HH4b/1_16_23_boosted_dnn_fit_thierry_kfold_sigbkg_cdf_negweights
+```
+From its output, the cdf quantiles have to be filled into the respective config file
+
+## Morphing
+For the morphing, a small thing is changed now. We need to add, which pnfs files are to be used. this requires this line:
+```
+parquet_dir: /pnfs/psi.ch/cms/trivcat/store/user/tharte/HH4b/1_16_23_boosted_dnn_fit_thierry_kfold_sigbkg_cdf_negweights_cdfadded
+```
+Alternatively, the `save_chunks` parameter in `config.json` can also be altered.
+Otherwise, the morphing goes as always:
+
+### Determine ttbar fraction
+```bash
+python /work/tharte/datasets/ML_pytorch_matteo/ml_pytorch/scripts/compute_alpha.py
+```
+Output:
+```bash
+region                                     N_data      N_ttbar     alpha    MCstat
+boosted_signal_region_D                     10338       2640.1    0.2554    0.0019
+boosted_signal_sideband_region_C            14562       1583.6    0.1088    0.0010 <-- This is the relevant alpha
+boosted_control_region_B                    71663      16299.7    0.2274    0.0007
+boosted_control_sideband_region_A          102468       9749.6    0.0951    0.0004
+```
+
+## Signal versus background
+Again, we do not rerun pocket-coffea, but we run the morphing inference on the fly. This needs the addition of:
+- Which collection needs to be reweighted
+- What reweighting model do we use
+- Waht are the inputs to this model
+
+This can look something in the structure of this:
+```
+classes:
+  QCD:
+    sample: [...]
+    region: [boosted_control_region_B]        # not _postW
+    dataset: [...]
+    lbl: 0
+    bkg_morphing: True                         # or a list of regions from this class
+
+bkg_morphing_onnx: /path/to/kfold_onnx/final_model_kfold.onnx
+bkg_morphing_input_variables: bkg_morphing_dnn_boosted_bdt_inputs_50GeV_wps_nomet_cdf_merged3_leadge
+```
+
+Otherwise, again, we run as always:
+```bash
+sbatch run_sig_bkg_classifier.sh boosted/1_16_23_1e-4_e20drop95_minDelta1em5_boosted_signal_bkg_aligned_cutflow_cdf.yml
+```
+
+## Run last PocketCoffea with all models
+For the final results, we need to fully rerun PocketCoffea. This then also means, that it can be rerun like that however often we want:
+Things to check:
+- Were CDF quantiles set in?
+- Is bkg morphing model defined (also is it the same as in the signal\_vs\_bkg model?
+- Is sig\_vs\_bkg model defined?
+
+```bash
+run_pocket_coffea boosted_dnn_fit_thierry_kfold_sigbkg_cdf_negweights.py VBF_HH4b_boosted_config.py params/t3_run_options.yaml /work/tharte/datasets/samples_vbf_boosted/other_group/1_16_23_aligned_cutflow_cdf_sig_bkg
+```
+
+## Check reweighting
+First, again combine the files, such that reading them is quick:
+```bash
+R=/pnfs/psi.ch/cms/trivcat/store/user/<path to files>
+sbatch -p standard --account=t3 --time=01:00:00 --mem 10gb --cpus-per-task=8 --wrap="python /work/tharte/datasets/AnalysisConfigs_bossted_dev/scripts/merge_parquet_chunks.py $R -j 8"
+```
+
+Then run the reweighting script:
+```bash
+sbatch -p standard --account=t3 --time=01:00:00 --mem 300gb --cpus-per-task=8 --wrap="python /work/tharte/datasets/AnalysisConfigs_bossted_dev/scripts/plot_2bMorphedvs4b.py -i ./ --boosted --bbtag-direction"
+```
+
+## Create datacards
+This part is exactly the same as before:
+Load environment (will be different for every setup):
+```bash
+cd /work/tharte
+cmssw-el7
+cd software/CMSSW_11_3_4/src
+cmsenv
+#back to the folder with the datacard
+```
+
+Combine the output coffea files for the script:
+```bash
+pocket-coffea merge-outputs -o output_all.coffea output_*.coffea -f
+```
+
+Build the actual datacards:
+```bash
+python /work/tharte/datasets/AnalysisConfigs_bossted_dev/scripts/build_datacards.py -b -i ./output_all.coffea -o datacards_20bins_03unc -mu 0.3 -my 1 -fs -rp -ndnn -mt all -mts
+```
+If you use `-ndnn`, the ggF and VBF contributions will have different folders due to different fit variables. Copy the VBF ones over to the ggF folder.
+
+Combine the files:
+```bash
+combineCards.py qcd_cat09vbf=HH4b_qcdsb_cat09vbf_run3.txt qcd_cat95=HH4b_qcdsb_cat95_run3.txt qcd_cat80=HH4b_qcdsb_cat80_run3.txt qcd_cat65=HH4b_qcdsb_cat65_run3.txt ttsb=HH4b_ttsb_merged_run3.txt cat65=HH4b_merged_cat65_run3.txt cat80=HH4b_merged_cat80_run3.txt cat95=HH4b_merged_cat95_run3.txt cat09vbf=HH4b_merged_cat09vbf_run3.txt > datacard_combined_HH4b_merged.txt
+```
+
+Create the workspace:
+```bash
+text2workspace.py datacard_combined_HH4b_merged.txt -m 125 -P HiggsAnalysis.CombinedLimit.hh_model_13p6TeV:model_default -o datacard_HH4b_merged.root --physics-option doNNLOscaling=True --physics-option doklDependentUnc=True --physics-option doBRscaling=True --physics-option doHscaling=True
+```
+
+### Rate parameter check
+This is more of a sanity check, to see, if the rate parameters are well constrained:
+```bash
+combine -M FitDiagnostics -d datacard_HH4b_merged.root -m 125 \
+  --redefineSignalPOIs r \
+  --setParameters r_gghh=1,r_qqhh=1,kl=1,kt=1,CV=1,C2V=1 \
+  --freezeParameters r_gghh,r_qqhh,kl,kt,CV,C2V \
+  --skipSBFit --cminDefaultMinimizerStrategy 0 \
+  -n .SBonly
+```
+```bash
+PostFitShapesFromWorkspace -w datacard_HH4b_merged.root \
+  -d datacard_combined_HH4b_merged.txt \
+  --output postfit_shapes.root -m 125 \
+  -f fitDiagnostics.SBonly.root:fit_b --postfit --sampling \
+  --freeze r=0,r_gghh=1,r_qqhh=1,kl=1,kt=1,CV=1,C2V=1
+```
+Open another terminal, where you have root installed outside of CMSSW:
+(`micromamba activate rooting`)
+```bash
+python3 /work/tharte/datasets/AnalysisConfigs_bossted_dev/scripts/plot_sideband_postfit.py postfit_shapes.root -o plots_cat65_inclusive       --inclusive cat95 cat80 cat65 cat09vbf --fitdiag fitDiagnostics.SBonly.root
+```
+The output will look something like this:
+```
+bin                                   data           pre-fit          post-fit  data/pre  data/post
+---------------------------------------------------------------------------------------------------
+cat09vbf (incl.)                        36      31.6 ± 2.8         35.8 ± 3.2        1.141      1.006
+cat65 (incl.)                         8139    8600.8 ± 64.5      8074.1 ± 40.8       0.946      1.008
+cat80 (incl.)                         3193    3278.9 ± 37.3      3271.0 ± 30.6       0.974      0.976
+cat95 (incl.)                           96     118.9 ± 6.7         98.8 ± 5.5        0.807      0.972
+qcd_cat09vbf                            57      47.3 ± 4.0         57.2 ± 7.1        1.205      0.997
+qcd_cat65                            15488   15885.7 ± 87.0     15513.6 ± 113.3      0.975      0.998
+qcd_cat80                             6311    5891.2 ± 41.8      6226.0 ± 70.3       1.071      1.014
+qcd_cat95                              231     262.8 ± 10.5       228.1 ± 13.3       0.879      1.013
+ttsb                                   958    1233.3 ± 54.6      1004.0 ± 28.5       0.777      0.954
+
+fit_b: status 0, covQual 3
+
+Free normalisations (rateParams etc., not Gaussian-constrained):
+  rate_QCD_cat09vbf                           1.356 +/- 0.188   (+1.9 sigma from 1)
+  rate_QCD_cat65                              1.004 +/- 0.011   (+0.4 sigma from 1)
+  rate_QCD_cat80                              1.078 +/- 0.015   (+5.3 sigma from 1)
+  rate_QCD_cat95                              0.874 +/- 0.059   (-2.1 sigma from 1)
+  rate_ttbar                                  0.832 +/- 0.055   (-3.1 sigma from 1)
+
+Constrained nuisances pulled by more than 1 sigma (excl. MC-stat):
+  ps_fsr                                     +1.448 +/- 0.792
+```
+
+### Run limits (stat only)
+The following commands are the standard signals I usually check:
+#### SM VBF - stat-only
+```
+  combine -M AsymptoticLimits -d datacard_HH4b_merged.root -m 125 --run blind \
+    --redefineSignalPOIs r_qqhh \
+    --setParameters r=1,r_gghh=1,kl=1,kt=1,CV=1,C2V=1 \
+    --freezeParameters r,r_gghh,kl,kt,CV,C2V,allConstrainedNuisances \
+    --freezeNuisanceGroups autoMCStats -n .C2V1_statonly
+```
+
+#### kappa2V = 0, stat-only expected limit
+  ```
+  combine -M AsymptoticLimits -d datacard_HH4b_merged.root -m 125 --run blind \
+    --redefineSignalPOIs r_qqhh \
+    --setParameters r=1,r_gghh=1,kl=1,kt=1,CV=1,C2V=0 \
+    --freezeParameters r,r_gghh,kl,kt,CV,C2V,allConstrainedNuisances \
+    --freezeNuisanceGroups autoMCStats -n .C2V0_statonly
+  ```
+  
+#### SM ggF
+  ```
+  combine -M AsymptoticLimits -d datacard_HH4b_merged.root -m 125 --run blind \
+    --redefineSignalPOIs r_gghh \
+    --setParameters r=1,r_qqhh=1,kl=1,kt=1,CV=1,C2V=1 \
+    --freezeParameters r,r_qqhh,kl,kt,CV,C2V,allConstrainedNuisances \
+    --freezeNuisanceGroups autoMCStats -n .kl1_statonly
+  ```
+  
+#### SM mu
+
+##### stat only
+  ```
+  combine -M AsymptoticLimits -d datacard_HH4b_merged.root -m 125 --run blind \
+    --redefineSignalPOIs r \
+    --setParameters r_gghh=1,r_qqhh=1,kl=1,kt=1,CV=1,C2V=1 \
+    --freezeParameters r,r_qqhh,kl,kt,CV,C2V,allConstrainedNuisances \
+    --freezeNuisanceGroups autoMCStats -n .kl1_statonly
+  ```
+### Run limits (with stats)
+For the full-systematics version, remove ,allConstrainedNuisances and the --freezeNuisanceGroups option.
+
+The caveat here is, that many of the systematics are not yet defined.
+```
+combine -M AsymptoticLimits -d datacard_HH4b_merged.root -m 125 --run blind     --redefineSignalPOIs r     --setParameters r_gghh=1,r_qqhh=1,kl=1,kt=1,CV=1,C2V=1     --freezeParameters r,r_qqhh,kl,kt,CV,C2V -n .kl1
 ```

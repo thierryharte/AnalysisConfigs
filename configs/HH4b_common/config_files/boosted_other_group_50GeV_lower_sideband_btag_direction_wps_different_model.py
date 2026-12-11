@@ -39,7 +39,6 @@ config_options_dict |= {
     "TXbb_order": True,
     "boosted_full_sideband": False,
     "region_setting": "50GeV",  # This defines the size of the signal and control regions in the boosted topology
-    "lead_sublead": "lead",
     # "optimised_signal_cuts": False,  # {"txbb_c1": 0.875, "bdt_ggf_c1": 0.9904, "txbb_vbf": 0.875, "bdt_vbf": 0.98883, "txbb_c2a": 0.715, "bdt_ggf_c2b": 0.92265, "bdt_ggf_bkg": 0.053765},
     "optimised_signal_cuts": {"txbb_c1": 0.945, "bdt_ggf_c1": 0.85351, "txbb_vbf": 0.88, "bdt_vbf": 0.77335, "txbb_c2a": 0.765, "bdt_ggf_c2b": 0.4409, "bdt_ggf_bkg": 0.040077},
     "bdt_model": "/work/tharte/datasets/bdts/boosted/bdt_trainings_run3/ABCD_26Oct01_v15_2225_kf20median_abcd_smvbf_bal_xbb/trained_bdt.model",

@@ -140,6 +140,11 @@ def get_dnn_prediction(
     )
 
     inputs_complete = {input_name[0]: inputs}
+    # For kfold, where always model is applied that was not trained on events.
+    if "event" in input_name:
+        inputs_complete["event"] = np.asarray(
+            ak.to_numpy(events.event), dtype=np.int64
+        )
 
     outputs = session.run(output_name, inputs_complete)
     return outputs

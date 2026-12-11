@@ -1,6 +1,7 @@
 import awkward as ak
 import pandas as pd
 import copy
+import json
 import numpy as np
 import xgboost as xgb
 
@@ -16,6 +17,184 @@ from configs.HH4b_common.custom_cuts_common import boosted_mass_window
 class VBFHH4bProcessor(HH4bCommonProcessor):
     def __init__(self, cfg) -> None:
         super().__init__(cfg=cfg)
+        # TXbb cuts in the low-TXbb regions matching the TXbb working points of the high-TXbb regions (quantile map)
+        self.txbb_cdf_wp_cuts = self._load_txbb_cdf_wp_cuts(getattr(self, "txbb_cdf_wp_cuts", ""))
+        # The downstream cuts and the DNN input read the rescaled TXbb as the index of the working points (offset 0)
+        if self.txbb_cdf_wp_cuts and self.old_wp_def:
+            raise ValueError("txbb_cdf_wp_cuts cannot be used with old_wp_def=True: the cuts on the working-point index assume the offset 0")
+        if not self.txbb_cdf_wp_cuts:
+            for option in ("bkg_morphing_dnn_input_variables", "sig_bkg_dnn_input_variables"):
+                if any(v[1] == "btagBBTXbb_CDF_rescaled_WPs" for v in (getattr(self, option, None) or {}).values()):
+                    raise ValueError(f"{option} uses btagBBTXbb_CDF_rescaled_WPs, set the option txbb_cdf_wp_cuts to define it")
+        # NOTE: the cuts, the saved columns and the DNN inputs should use `btagBBTXbb_rescaled_wp` (see `define_rescaled_wp`), which is
+        # the CDF-rescaled index with txbb_cdf_wp_cuts and the linearly rescaled one otherwise, merged with txbb_cdf_max_wp.
+        # Same idea for the leading Higgs (option txbb_cdf_wp_cuts_leading), conditional on the subleading working-point index. The leading
+        # TXbb in A/B overlaps the range of C/D, so it is applied by region (decided by the subleading TXbb), see `define_cdf_rescaled_leading_wps`.
+        self.txbb_cdf_wp_cuts_leading = self._load_txbb_cdf_wp_cuts_leading(getattr(self, "txbb_cdf_wp_cuts_leading", ""), self.txbb_cdf_wp_cuts)
+        if self.txbb_cdf_wp_cuts_leading:
+            if not self.txbb_cdf_wp_cuts:
+                raise ValueError("txbb_cdf_wp_cuts_leading needs txbb_cdf_wp_cuts (the region of an event is decided by the subleading TXbb)")
+            if self.old_wp_def:
+                raise ValueError("txbb_cdf_wp_cuts_leading cannot be used with old_wp_def=True: the working-point index assumes the offset 0")
+        else:
+            # HiggsLeading inherits a field of the same name from FatJet (the by-value map of the subleading Higgs): it must not be used
+            # as the leading working-point index, only the by-region column defined by txbb_cdf_wp_cuts_leading is valid
+            for option in ("bkg_morphing_dnn_input_variables", "sig_bkg_dnn_input_variables"):
+                if any(v[0] == "HiggsLeading" and v[1] == "btagBBTXbb_CDF_rescaled_WPs" for v in (getattr(self, option, None) or {}).values()):
+                    raise ValueError(f"{option} uses HiggsLeading btagBBTXbb_CDF_rescaled_WPs, set the option txbb_cdf_wp_cuts_leading to define it")
+        # Merging of the top working points and removal of the events with a leading index below the subleading one (A, B)
+        self.txbb_cdf_max_wp = int(getattr(self, "txbb_cdf_max_wp", 0) or 0)
+        self.cut_sub_above_lead = bool(getattr(self, "cut_sub_above_lead", False))
+        if self.txbb_cdf_max_wp:
+            if not 2 <= self.txbb_cdf_max_wp <= 5:
+                raise ValueError(f"txbb_cdf_max_wp must be 0 (off) or between 2 and 5, got {self.txbb_cdf_max_wp}")
+            if self.txbb_cdf_wp_cuts_leading:
+                raise ValueError("txbb_cdf_max_wp cannot be combined with txbb_cdf_wp_cuts_leading: its rows are indexed by the unmerged subleading index")
+        # Both options act on `btagBBTXbb_rescaled_wp`, i.e. on the LINEAR rescaling (`btagBBTXbb_morph_5wp`) without txbb_cdf_wp_cuts
+        if (self.txbb_cdf_max_wp or self.cut_sub_above_lead) and self.old_wp_def:
+            raise ValueError("txbb_cdf_max_wp and cut_sub_above_lead cannot be used with old_wp_def=True: the working-point indices assume the offset 0")
+        if self.cut_sub_above_lead and self.txbb_cdf_wp_cuts_leading:
+            raise ValueError("cut_sub_above_lead cannot be combined with txbb_cdf_wp_cuts_leading: it compares with the nominal leading index")
+
+    @staticmethod
+    def _load_txbb_cdf_wp_cuts(option):
+        """Read the output of scripts/find_txbb_cdf_wp_cuts.py (path or dict). Returns the sorted cuts, or None if not requested."""
+        if not option:
+            return None
+        if isinstance(option, str):
+            with open(option) as f:
+                option = json.load(f)
+        if option.get("region_setting", "50GeV") != "50GeV":
+            raise ValueError("txbb_cdf_wp_cuts is only supported for the 50GeV region setting")
+        cuts = [float(c) for c in option["cuts_A"]]
+        if len(cuts) != 4 or any(b < a for a, b in zip(cuts, cuts[1:])):
+            raise ValueError(f"txbb_cdf_wp_cuts needs 4 increasing cuts_A (for the WPs 0.8, 0.95, 0.975, 0.99), got {cuts}")
+        return cuts
+
+    @staticmethod
+    def _load_txbb_cdf_wp_cuts_leading(option, subleading_cuts):
+        """Read the leading-Higgs map of scripts/find_txbb_cdf_wp_cuts.py --higgs leading (path or dict). Returns a table [5][4], or None.
+
+        Row s - 1 holds the 4 cuts (for the WPs 0.8, 0.95, 0.975, 0.99) used in A/B when the subleading working-point index is s.
+        - flat `cuts_A` (4 increasing values, the marginal map): the same row for every s;
+        - nested `cuts_A` (5 rows, `conditional: true`, written with --conditional): one row per s. A cut of -1 (sentinel) is always exceeded
+          and can only be a prefix of a row. The rows were derived with the subleading cuts stored in `subleading_cuts_A`, which must be the
+          ones of the option txbb_cdf_wp_cuts (the subleading index s of an event in A/B is defined by them).
+        """
+        if not option:
+            return None
+        if isinstance(option, str):
+            with open(option) as f:
+                option = json.load(f)
+        if option.get("region_setting", "50GeV") != "50GeV":
+            raise ValueError("txbb_cdf_wp_cuts_leading is only supported for the 50GeV region setting")
+        n_wp, n_sub, sentinel = 4, 5, -1.0
+        cuts = option["cuts_A"]
+        if len(cuts) == n_wp and not any(isinstance(c, (list, tuple)) for c in cuts):
+            row = [float(c) for c in cuts]
+            if any(b < a for a, b in zip(row, row[1:])):
+                raise ValueError(f"txbb_cdf_wp_cuts_leading needs 4 increasing cuts_A (for the WPs 0.8, 0.95, 0.975, 0.99), got {row}")
+            return [list(row) for _ in range(n_sub)]
+        if not option.get("conditional", False):
+            raise ValueError("txbb_cdf_wp_cuts_leading: a nested cuts_A needs 'conditional': true (output of --conditional)")
+        table = [[float(c) for c in row] for row in cuts]
+        if len(table) != n_sub or any(len(row) != n_wp for row in table):
+            raise ValueError(f"txbb_cdf_wp_cuts_leading needs a {n_sub}x{n_wp} table cuts_A (rows: subleading index 1..{n_sub}), got {table}")
+        for s_idx, row in enumerate(table, start=1):
+            if any(b < a for a, b in zip(row, row[1:])):
+                raise ValueError(f"txbb_cdf_wp_cuts_leading: the cuts of the row s={s_idx} are not increasing: {row}")
+            if any(c != sentinel and c < 0 for c in row):
+                raise ValueError(f"txbb_cdf_wp_cuts_leading: row s={s_idx} has a negative cut other than the sentinel {sentinel}: {row}")
+        groups = option.get("subleading_groups", [[i] for i in range(1, n_sub + 1)])
+        if [i for g in groups for i in g] != list(range(1, n_sub + 1)):
+            raise ValueError(f"txbb_cdf_wp_cuts_leading: subleading_groups must be a contiguous partition of 1..{n_sub}, got {groups}")
+        for g in groups:
+            if any(table[i - 1] != table[g[0] - 1] for i in g):
+                raise ValueError(f"txbb_cdf_wp_cuts_leading: the rows of the pooled subleading indices {g} differ")
+        if subleading_cuts is not None:
+            used = option.get("subleading_cuts_A")
+            if used is None or len(used) != len(subleading_cuts) or any(abs(float(a) - float(b)) > 1e-9 for a, b in zip(used, subleading_cuts)):
+                raise ValueError(
+                    "txbb_cdf_wp_cuts_leading was derived with other subleading cuts than the option txbb_cdf_wp_cuts "
+                    f"({used} vs {list(subleading_cuts)}): rerun scripts/find_txbb_cdf_wp_cuts.py --higgs leading --conditional"
+                )
+        return table
+
+    def define_cdf_rescaled_wps(self, fatjets, b_low, b_thresh):
+        """TXbb working-point index with the low-TXbb jets (A, B) mapped to the WPs of the high-TXbb jets (C, D) by quantile.
+
+        Jets above `b_thresh` (C, D): nominal WP index (number of the 5 WPs exceeded).
+        Jets below `b_thresh` (A, B): 1 + number of the quantile-matched cuts exceeded, 0 below `b_low` (a jet exactly at `b_low` gets 1, like the baseline `>=`).
+        Same scale as `btagBBTXbb_morph_5wp`. The lowest WP (0.65) is the lower edge of C, so it maps onto `b_low` and needs no cut.
+        """
+        fatjets = self.generate_btag_workingpoints(fatjets, 5, "btagBBTXbb")
+        txbb = fatjets["btagBBTXbb"]
+        offset = 1 if self.old_wp_def else 0
+        # >= to match hh4b_boosted_baseline (TXbb >= b_low): a jet exactly at b_low (float32 ties occur in MC) must not get index 0
+        low_wp = ak.where(txbb >= b_low, 1, 0) - offset
+        for cut in self.txbb_cdf_wp_cuts:
+            low_wp = low_wp + ak.where(txbb > cut, 1, 0)
+        cdf_wp = ak.where(txbb > b_thresh, fatjets["btagBBTXbb_5wp"], low_wp)
+        # NOTE: never merged (`txbb_cdf_max_wp`): the merged index is `btagBBTXbb_rescaled_wp` of the Higgs, see `define_rescaled_wp`.
+        return ak.with_field(fatjets, cdf_wp, "btagBBTXbb_CDF_rescaled_WPs")
+
+    def define_rescaled_wp(self, higgs_lead, higgs_sublead):
+        """Define `btagBBTXbb_rescaled_wp`, THE rescaled TXbb working-point index used by the cuts, the saved columns and the DNN inputs,
+        whichever rescaling is chosen. The two rescalings stay available, unmerged, in their own fields:
+        - `btagBBTXbb_morph_5wp`: index of the linear rescaling (`btagBBTXbb_morph`), always defined;
+        - `btagBBTXbb_CDF_rescaled_WPs`: index of the CDF (quantile) rescaling, only with txbb_cdf_wp_cuts.
+
+        Subleading Higgs: the CDF index with txbb_cdf_wp_cuts, the linear one otherwise, with the working points above
+        `txbb_cdf_max_wp` merged into it (with 3: 0.95, 0.975, 0.99 -> index 3).
+        Leading Higgs: the by-region CDF index with txbb_cdf_wp_cuts_leading (see `define_cdf_rescaled_leading_wps`), the linear one
+        otherwise. Never merged: the leading index keeps all its bins (e.g. for `hh4b_boosted_lead_ge_sub`, which uses the nominal one).
+        """
+        sub_source = "btagBBTXbb_CDF_rescaled_WPs" if self.txbb_cdf_wp_cuts else "btagBBTXbb_morph_5wp"
+        sub_wp = higgs_sublead[sub_source]
+        if self.txbb_cdf_max_wp:
+            sub_wp = ak.where(sub_wp > self.txbb_cdf_max_wp, self.txbb_cdf_max_wp, sub_wp)
+        lead_source = "btagBBTXbb_CDF_rescaled_WPs" if self.txbb_cdf_wp_cuts_leading else "btagBBTXbb_morph_5wp"
+        return (
+            ak.with_field(higgs_lead, higgs_lead[lead_source], "btagBBTXbb_rescaled_wp"),
+            ak.with_field(higgs_sublead, sub_wp, "btagBBTXbb_rescaled_wp"),
+        )
+
+    def _txbb_region_edges(self):
+        """(b_low, b_thresh) of the region setting: baseline TXbb cut and the threshold between the low-TXbb (A, B) and high-TXbb (C, D) regions."""
+        if self.region_setting == "40GeV":
+            return 0.3, 0.8
+        if self.region_setting == "50GeV":
+            return 0.05, 0.65
+        raise ValueError(f"Unknown region_setting {self.region_setting}")
+
+    def define_cdf_rescaled_leading_wps(self, higgs_lead, higgs_sublead, b_low, b_thresh):
+        """TXbb working-point index of the leading Higgs, quantile-mapped in the low-TXbb regions (A, B) given the subleading index, BY REGION.
+
+        Unlike the subleading Higgs, the leading TXbb in A and B overlaps the range of C and D (it is at least the subleading one and
+        goes up to 1), so the map cannot be chosen by the value of the TXbb. The region is decided by the subleading TXbb, with the
+        same predicate as `define_cdf_rescaled_wps` (subleading TXbb > b_thresh: C, D):
+        - C, D: nominal WP index of the leading jet (number of the 5 WPs exceeded).
+        - A, B: `(lead >= b_low)` + number of the cuts of the row s exceeded, where s is the subleading working-point index (field
+          `btagBBTXbb_CDF_rescaled_WPs` of the subleading Higgs, 1..5 in A, B) and the row s holds the 4 leading cuts matched in A to the
+          leading TXbb of C at the same s (a cut of -1 is always exceeded, so the index is at least s with the conditional table). A flat
+          (marginal) option gives the same row for every s. A jet exactly at `b_low` gets 1, like the baseline `>=`.
+        Same scale as `btagBBTXbb_CDF_rescaled_WPs` of the subleading Higgs. Returns `higgs_lead` with the field `btagBBTXbb_CDF_rescaled_WPs`,
+        which replaces the by-value field inherited from the FatJet.
+        """
+        txbb = higgs_lead["btagBBTXbb"]
+        low_region = ak.fill_none(higgs_sublead["btagBBTXbb"] <= b_thresh, False)
+        sub_index = ak.fill_none(higgs_sublead["btagBBTXbb_CDF_rescaled_WPs"], 0)
+        low_wp = ak.where(txbb >= b_low, 1, 0)
+        for row_number, row in enumerate(self.txbb_cdf_wp_cuts_leading, start=1):
+            row_wp = ak.zeros_like(low_wp)
+            for cut in row:
+                row_wp = row_wp + ak.where(txbb > cut, 1, 0)
+            low_wp = low_wp + ak.where(sub_index == row_number, row_wp, 0)
+        # nominal index of the leading jet, computed from its own TXbb (not read from the inherited FatJet fields)
+        nominal_wp = ak.zeros_like(txbb, dtype=np.int32)
+        for wp in (0.65, 0.8, 0.95, 0.975, 0.99):
+            nominal_wp = nominal_wp + ak.where(txbb > wp, 1, 0)
+        return ak.with_field(higgs_lead, ak.where(low_region, low_wp, nominal_wp), "btagBBTXbb_CDF_rescaled_WPs")
 
     def process_extra_after_skim(self):
         super().process_extra_after_skim()
@@ -56,12 +235,7 @@ class VBFHH4bProcessor(HH4bCommonProcessor):
                     (self.events["FatJet"]["globalParT3_Xbb"] / (self.events["FatJet"]["globalParT3_Xbb"] + self.events["FatJet"]["globalParT3_QCD"])),
                     "btagBBTXbb",
                 )
-                if self.region_setting == "40GeV":
-                    b_low = 0.3
-                    b_thresh = 0.8
-                elif self.region_setting == "50GeV":
-                    b_low = 0.05
-                    b_thresh = 0.65
+                b_low, b_thresh = self._txbb_region_edges()
                 self.events["FatJet"] = ak.with_field(self.events["FatJet"], ak.where(self.events["FatJet"]["btagBBTXbb"] > b_thresh, (self.events["FatJet"]["btagBBTXbb"]), (self.events["FatJet"]["btagBBTXbb"] - b_low) * (1-b_thresh) / (b_thresh - b_low) + b_thresh), "btagBBTXbb_morph")
                 # self.events["FatJet"] = ak.with_field(
                 #     self.events["FatJet"],
@@ -87,6 +261,8 @@ class VBFHH4bProcessor(HH4bCommonProcessor):
             # Creating btag working points for both the nominal and the morphed/scaled btag values
             self.events["FatJet"] = self.generate_btag_workingpoints(self.events["FatJet"], 5, "btagBBTXbb_morph")
             self.events["FatJet"] = self.generate_btag_workingpoints(self.events["FatJet"], 5, "btagBBTXbb")
+            if "2024" in self._year and self.txbb_cdf_wp_cuts:
+                self.events["FatJet"] = self.define_cdf_rescaled_wps(self.events["FatJet"], b_low, b_thresh)
             # jet ordered in btagging score
             if not self.TXbb_order:
                 self.events["FatJet"] = self.events["FatJet"][
@@ -302,8 +478,8 @@ class VBFHH4bProcessor(HH4bCommonProcessor):
                         - padded[:, 1].eta
                     )
 
-                    self.events[f"mjj{jet_coll}"] = ak.fill_none(vbf_mjj, -999.0)
-                    self.events[f"deta{jet_coll}"] = ak.fill_none(vbf_deta, -999.0)
+                    self.events[f"mjj{jet_coll}"] = ak.fill_none(vbf_mjj, self.pad_value)
+                    self.events[f"deta{jet_coll}"] = ak.fill_none(vbf_deta, self.pad_value)
 
                 # # build dijets for veto
                 # dijets = ak.combinations(self.events["JetGoodVBFCandidates"], 2, fields=["j_lead", "j_sublead"])
@@ -321,7 +497,7 @@ class VBFHH4bProcessor(HH4bCommonProcessor):
             self.events["nJetGoodVBF"] = ak.num(self.events.JetGoodVBF, axis=1)
             self.events["nJetGoodCloseToFatJet"] = ak.num(self.events.JetGoodCloseToFatJet, axis=1)
             self.events["nJetGoodVBFEnergyOrderedPadded"] = ak.sum(~ak.is_none(self.events.JetGoodVBFEnergyOrderedPadded, axis=1), axis=1)
-            self.events["nJetGoodVBFGood"] = ak.num(self.events.JetGoodVBF, axis=1)
+            self.events["nJetGoodVBFGood"] = ak.num(self.events.JetGoodVBFGood, axis=1)
             self.events["nJet"] = ak.num(self.events.JetGoodVBF, axis=1)
 
     def process_extra_after_presel(self, variation):  # -> ak.Array:
@@ -339,7 +515,7 @@ class VBFHH4bProcessor(HH4bCommonProcessor):
         super().process_extra_after_presel(variation=variation)
 
         if self.bdt_model:
-            bdt_events = get_default_bdt_inputs(self.events)
+            bdt_events = get_default_bdt_inputs(self.events, self.pad_value)
             self.events["boosted_bdt_score"], self.events["boosted_bdt_vbf_score"] = evaluate_bdt(self.bdt_model, bdt_events)
 
         if self.boosted and getattr(self, "boosted_fit_sidebands", False):
@@ -348,23 +524,24 @@ class VBFHH4bProcessor(HH4bCommonProcessor):
     def get_sideband_mass_shifts(self):
         """Shifts of the (leading, subleading) Higgs candidate mass that move the fit sidebands into the signal window.
 
-        - "_qcdsb": QCD sideband (region C / A): the Higgs mass defining the ABCD plane (`lead_sublead`) is moved
+        - "_qcdsb": QCD sideband (region C / A): the leading Higgs mass (which defines the ABCD plane) is moved
           by +sideband_size if it is below the window (-sideband_size if above, for completeness).
-        - "_ttsb": ttbar sideband (regions E / F): both Higgs masses are moved down by sideband_size.
+        - "_ttsb": ttbar sideband (regions E / F): the same shift, i.e. the leading Higgs mass (above the window there)
+          is moved down by sideband_size into the window.
+        In both sidebands the subleading Higgs mass is NOT shifted (the variables built from the leading mass follow,
+        see `build_mass_shifted_events`).
         """
         window = boosted_mass_window(self.region_setting)
         size = float(window["sideband_size"])
-        abcd_higgs = "HiggsLeading" if self.lead_sublead == "lead" else "HiggsSubLeading"
-        abcd_mass = self.events[abcd_higgs].mass
-        shift_abcd = ak.fill_none(
-            ak.where(abcd_mass < window["lower"], size, ak.where(abcd_mass > window["upper"], -size, 0.0)),
+        lead_mass = self.events["HiggsLeading"].mass
+        shift_lead = ak.fill_none(
+            ak.where(lead_mass < window["lower"], size, ak.where(lead_mass > window["upper"], -size, 0.0)),
             0.0,
         )
-        no_shift = ak.zeros_like(shift_abcd)
-        qcd_shift = (shift_abcd, no_shift) if self.lead_sublead == "lead" else (no_shift, shift_abcd)
+        no_shift = ak.zeros_like(shift_lead)
         return {
-            "_qcdsb": qcd_shift,
-            "_ttsb": (no_shift - size, no_shift - size),
+            "_qcdsb": (shift_lead, no_shift),
+            "_ttsb": (shift_lead, no_shift),
         }
 
     def build_mass_shifted_events(self, shift_lead, shift_sublead):
@@ -403,7 +580,7 @@ class VBFHH4bProcessor(HH4bCommonProcessor):
         for suffix, (shift_lead, shift_sublead) in self.get_sideband_mass_shifts().items():
             events_shifted = self.build_mass_shifted_events(shift_lead, shift_sublead)
             if self.bdt_model:
-                bdt_score, bdt_vbf_score = evaluate_bdt(self.bdt_model, get_default_bdt_inputs(events_shifted))
+                bdt_score, bdt_vbf_score = evaluate_bdt(self.bdt_model, get_default_bdt_inputs(events_shifted, self.pad_value))
                 self.events[f"boosted_bdt_score{suffix}"] = bdt_score
                 self.events[f"boosted_bdt_vbf_score{suffix}"] = bdt_vbf_score
             if self.sig_bkg_dnn:
@@ -415,22 +592,22 @@ class VBFHH4bProcessor(HH4bCommonProcessor):
         """Define the Higgs variable used for a boosted analysis."""
         self.events["HiggsLeading"] = ak.with_field(
             self.events["HiggsLeading"],
-            ak.fill_none(self.events.HiggsLeading.tau3 / self.events.HiggsLeading.tau2, -999),
+            ak.fill_none(self.events.HiggsLeading.tau3 / self.events.HiggsLeading.tau2, self.pad_value),
             "Tau3OverTau2"
         )
         self.events["HiggsSubLeading"] = ak.with_field(
             self.events["HiggsSubLeading"],
-            ak.fill_none(self.events.HiggsSubLeading.tau3 / self.events.HiggsSubLeading.tau2, -999),
+            ak.fill_none(self.events.HiggsSubLeading.tau3 / self.events.HiggsSubLeading.tau2, self.pad_value),
             "Tau3OverTau2"
         )
         self.events["HiggsLeading"] = ak.with_field(
             self.events["HiggsLeading"],
-            ak.fill_none(self.events.HiggsLeading.pt / self.events.HH.mass, -999),
+            ak.fill_none(self.events.HiggsLeading.pt / self.events.HH.mass, self.pad_value),
             "divHHmass"
         )
         self.events["HiggsSubLeading"] = ak.with_field(
             self.events["HiggsSubLeading"],
-            ak.fill_none(self.events.HiggsSubLeading.pt / self.events.HH.mass, -999),
+            ak.fill_none(self.events.HiggsSubLeading.pt / self.events.HH.mass, self.pad_value),
             "divHHmass"
         )
         self.events["JetGoodVBFNearHiggsLeading"] = ak.firsts(self.events["JetGoodCloseToFatJet"][ak.argsort(self.events["JetGoodCloseToFatJet"].delta_r(self.events["HiggsLeading"]), ascending=True)])
@@ -438,31 +615,42 @@ class VBFHH4bProcessor(HH4bCommonProcessor):
         self.events["HiggsLeadingByHiggsSubLeadingPt"] = self.events.HiggsLeading.pt / self.events.HiggsSubLeading.pt
         self.events["HiggsLeading"] = ak.with_field(
             self.events["HiggsLeading"],
-            ak.fill_none(self.events.HiggsLeading.delta_r(self.events.JetGoodVBFNearHiggsLeading), -999),
+            ak.fill_none(self.events.HiggsLeading.delta_r(self.events.JetGoodVBFNearHiggsLeading), self.pad_value),
             "dRclosestVBF"
         )
         self.events["HiggsSubLeading"] = ak.with_field(
             self.events["HiggsSubLeading"],
-            ak.fill_none(self.events.HiggsSubLeading.delta_r(self.events.JetGoodVBFNearHiggsSubLeading), -999),
+            ak.fill_none(self.events.HiggsSubLeading.delta_r(self.events.JetGoodVBFNearHiggsSubLeading), self.pad_value),
             "dRclosestVBF"
         )
         self.events["HiggsLeading"] = ak.with_field(
             self.events["HiggsLeading"],
-            ak.fill_none((self.events.HiggsLeading + self.events.JetGoodVBFNearHiggsLeading).mass, -999),
+            ak.fill_none((self.events.HiggsLeading + self.events.JetGoodVBFNearHiggsLeading).mass, self.pad_value),
             "massclosestVBF",
         )
         self.events["HiggsSubLeading"] = ak.with_field(
             self.events["HiggsSubLeading"],
-            ak.fill_none((self.events.HiggsSubLeading + self.events.JetGoodVBFNearHiggsSubLeading).mass, -999),
+            ak.fill_none((self.events.HiggsSubLeading + self.events.JetGoodVBFNearHiggsSubLeading).mass, self.pad_value),
             "massclosestVBF",
         )
         self.events["HiggsLeading"] = ak.with_field(
             self.events["HiggsLeading"],
-            ak.fill_none(disc_TXbb(self.events.HiggsLeading.btagBBTXbb), -999),
+            ak.fill_none(disc_TXbb(self.events.HiggsLeading.btagBBTXbb), self.pad_value),
             "btagBBTXbb_dig",
             )
         self.events["HiggsLeading"] = ak.with_field(
             self.events["HiggsLeading"],
-            ak.fill_none(disc_TXbb(self.events.HiggsLeading.btagBBTXbb, "old"), -999),
+            ak.fill_none(disc_TXbb(self.events.HiggsLeading.btagBBTXbb, "old"), self.pad_value),
             "btagBBTXbb_dig_old",
+            )
+        if self.txbb_cdf_wp_cuts_leading and "2024" in self._year:
+            # quantile-mapped working-point index of the leading Higgs, by region (needs the subleading TXbb)
+            b_low, b_thresh = self._txbb_region_edges()
+            self.events["HiggsLeading"] = self.define_cdf_rescaled_leading_wps(
+                self.events["HiggsLeading"], self.events["HiggsSubLeading"], b_low, b_thresh
+            )
+        if "2024" in self._year:
+            # the rescaled TXbb working-point index used downstream (CDF or linear rescaling, merged top working points)
+            self.events["HiggsLeading"], self.events["HiggsSubLeading"] = self.define_rescaled_wp(
+                self.events["HiggsLeading"], self.events["HiggsSubLeading"]
             )
