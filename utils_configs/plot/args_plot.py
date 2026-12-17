@@ -202,6 +202,28 @@ parser.add_argument(
     default=False,
 )
 parser.add_argument(
+    "-md",
+    "--min-morphing-den",
+    type=float,
+    default=None,
+    help="Boosted only: remove the events of the *_postW categories (data and ttbar MC) where the denominator of the morphing "
+    "weight, relative to p(data, source), is not above this value: (p(data, source) - alpha_den * p(ttbar, source)) / "
+    "p(data, source) > MIN, median over the folds. 1 = no ttbar, <= 0 = only ttbar (the weight explodes). Suggested: 0.1. "
+    "The scores are computed again from the saved morphing inputs (default: no cut)",
+)
+parser.add_argument(
+    "--morphing-alpha",
+    type=float,
+    default=0.1088,
+    help="For --min-morphing-den: ttbar fraction in the numerator of the morphing model (checked against the saved weights)",
+)
+parser.add_argument(
+    "--morphing-alpha-den",
+    type=float,
+    default=0.0951,
+    help="For --min-morphing-den: ttbar fraction in the denominator of the morphing model (checked against the saved weights)",
+)
+parser.add_argument(
     "--subtract-morphed-ttbar",
     action="store_true",
     default=False,

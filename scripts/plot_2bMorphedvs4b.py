@@ -1,5 +1,6 @@
 import os
 import sys
+import json
 import numpy as np
 import awkward as ak
 import importlib.util
@@ -16,6 +17,7 @@ from utils_configs.plot.get_columns_from_files import get_columns_from_files
 from utils_configs.plot.weighted_quantile import weighted_quantile
 from utils_configs.plot.plot_names import plot_regions_names
 from utils_configs.plot.args_plot import args
+from utils_configs.plot.morphing_denominator import MorphingDenominator
 
 from utils_configs.plot.HEPPlotter import HEPPlotter
 
@@ -35,6 +37,19 @@ DEBUG = args.test
 
 input_dir = os.path.dirname(args.input_data[0])
 log_scale = not args.linear
+
+if args.boosted and args.subtract_morphed_ttbar:
+    # Without the workflow option the ttbar MC in *_postW has its plain MC weight (no morphing weight):
+    # the script would not crash, but subtract the wrong (un-morphed) ttbar, silently
+    config_json = os.path.join(input_dir or ".", "config.json")
+    try:
+        with open(config_json) as f:
+            ttbar_postW = json.load(f)["workflow"]["workflow_options"].get("bkg_morphing_ttbar_postW", False)
+    except (OSError, KeyError) as e:
+        raise RuntimeError(f"--subtract-morphed-ttbar: cannot read the workflow options from {config_json} ({e!r})")
+    if not ttbar_postW:
+        raise RuntimeError("--subtract-morphed-ttbar needs an input produced with the workflow option "
+                           "bkg_morphing_ttbar_postW=True (morphing weight on the ttbar MC in *_postW)")
 outputdir = args.output + f"_{args.normalisation}"
 # outputdir = os.path.join(input_dir, args.output) + f"_{args.normalisation}"
 
@@ -74,6 +89,8 @@ if args.run2:
         ],
     }
 elif args.boosted:
+    # Only the *_TT_* categories (morphed QCD + ttbar MC stacked vs data): the morphed data alone, without
+    # the ttbar MC, is not a meaningful prediction in the boosted case
     new_definition = True
     if new_definition:
         sub_regions = {
@@ -116,27 +133,6 @@ elif args.boosted:
                     sub_regions["ttbar"] + "_TT",
                 ]
             ],
-            f"CR{args.region_suffix}": [
-                [
-                    sub_regions["control"],
-                    sub_regions["con_bkg_postW"],
-                    sub_regions["con_bkg_preW"],
-                ]
-            ],
-            f"SR{args.region_suffix}": [
-                [
-                    sub_regions["signal"],
-                    sub_regions["sig_bkg_postW"],
-                    sub_regions["sig_bkg_preW"],
-                ]
-            ],
-            f"TTBar_{args.region_suffix}": [
-                [
-                    sub_regions["ttbar"],
-                    sub_regions["ttbar_bkg_postW"],
-                    sub_regions["ttbar_bkg_preW"],
-                ]
-            ],
         }
     else:
         sub_regions = {
@@ -168,20 +164,6 @@ elif args.boosted:
                     sub_regions["signal"] + "_TT",
                 ]
             ],
-            f"CR{args.region_suffix}": [
-                [
-                    sub_regions["control"],
-                    sub_regions["con_bkg_postW"],
-                    sub_regions["con_bkg_preW"],
-                ]
-            ],
-            f"SR{args.region_suffix}": [
-                [
-                    sub_regions["signal"],
-                    sub_regions["sig_bkg_postW"],
-                    sub_regions["sig_bkg_preW"],
-                ]
-            ]
         }
 
 elif args.mixed:
@@ -355,6 +337,28 @@ else:
     def _keep_var(x):
         return True
 
+# Cut on the denominator of the morphing weight: its DNN inputs are always loaded, and the ones that were
+# not requested (--only-vars) are removed again after the cut
+morphing_den = None
+if args.min_morphing_den is not None:
+    if not args.boosted or args.spread:
+        raise RuntimeError("--min-morphing-den is only implemented for --boosted, without --spread")
+    morphing_den = MorphingDenominator(input_dir, args.morphing_alpha, args.morphing_alpha_den, num_threads=args.workers)
+    _keep_requested_var = _keep_var
+
+    def _keep_var(x):
+        return x in morphing_den.columns or _keep_requested_var(x)
+
+
+def cut_morphing_den(cat_col, is_data):
+    if morphing_den is None:
+        return
+    morphing_den.apply_cut(cat_col, args.min_morphing_den, is_data)
+    for cols in cat_col.values():
+        for col in [c for c in cols if not _keep_requested_var(c)]:
+            del cols[col]
+
+
 filter_lambda = (
     (lambda x: _keep_var(x) and ("weight" in x or "score" in x))
     if args.spread
@@ -377,6 +381,7 @@ else:
     category_filter = None
 
 cat_col_data, total_datasets_list = get_columns_from_files(inputfiles, "nominal", filter_lambda, debug=False, novars=args.novars, filter_mixed=args.mixed, category_filter=category_filter)
+cut_morphing_den(cat_col_data, is_data=True)
 cat_col_tt = None
 inputfiles_tt = [
     os.path.join(input_dir, file)
@@ -390,6 +395,10 @@ if inputfiles_tt:
         debug=False, novars=args.novars, filter_mixed=args.mixed,
         category_filter=category_filter,
     )
+    cut_morphing_den(cat_col_tt, is_data=False)
+elif args.boosted:
+    raise RuntimeError("--boosted: no ttbar ('TT') coffea files found in the input directory, they are needed "
+                       "for the *_TT_* categories")
 else:
     print("WARNING: no ttbar ('TT') files found in input_mc, ttbar stacking disabled")
 
@@ -665,7 +674,7 @@ def plot_single_var_from_columns(
 
             ### This is a bad workaround for the case where a few weights are Nan, very high or strongly negative.
             if args.mask_large_weights:
-                if "postW" in cats_name:
+                if "postW" in cat:
                     n_before = len(weights_den)
                     bad_weights = np.isnan(weights_den) | (weights_den > 100) | (weights_den < 0)
                     n_cut = int(np.sum(bad_weights))
@@ -848,19 +857,19 @@ def plot_single_var_from_columns(
                         "alpha": [0.5, 0.5],
                     },
                 }
-                if histo_unsub is not None:
-                    hist_1d_dict[f"Prediction w/o ttbar subtraction"] = {
-                        "data": histo_unsub + histo,
-                        "style": {
-                            "histtype": "step",
-                            "color": color_bkg_stack[0],
-                            "linestyle": "--",
-                            "linewidth": 2,
-                            "plot_errors": False,
-                            "histtype_ratio": "step",
-                            "edges_ratio": False,
-                        },
-                    }
+                # if histo_unsub is not None:
+                #     hist_1d_dict[f"Prediction w/o ttbar subtraction"] = {
+                #         "data": histo_unsub + histo,
+                #         "style": {
+                #             "histtype": "step",
+                #             "color": color_bkg_stack[0],
+                #             "linestyle": "--",
+                #             "linewidth": 2,
+                #             "plot_errors": False,
+                #             "histtype_ratio": "step",
+                #             "edges_ratio": False,
+                #         },
+                #     }
                 del histo_bkg_stack, cat_plot_name_bkg_stack, color_bkg_stack
             else:
                 if len(color_list[k][i]) > 1:
@@ -1229,7 +1238,8 @@ if __name__ == "__main__":
             return w[np.abs(w) < np.inf].sum()
 
         for flavour in ("", "Run2"):
-            cr_list = cat_dict.get(f"CR{args.region_suffix}{flavour}", [None])[0]
+            cr_key = f"CR_TT_{args.region_suffix}" if args.boosted else f"CR{args.region_suffix}{flavour}"
+            cr_list = cat_dict.get(cr_key, [None])[0] if not (args.boosted and flavour) else None
             if cr_list is None or any(c not in cat_col_data for c in cr_list[:3]):
                 continue
             cr_data = _sum_w(cat_col_data, cr_list[0])

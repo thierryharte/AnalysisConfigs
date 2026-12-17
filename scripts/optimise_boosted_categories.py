@@ -64,6 +64,10 @@ the json) for build_datacards.py -ndnn --transformed.
     QCD = k x (data - morphed ttbar MC)(B_postW),   k = (data - ttbar MC)(C) / (data - morphed ttbar MC)(A_postW)
 The morphed ttbar enters as the process "TTmorphed" with negative weights, so its statistical variance is added to the one
 of the background. Needs an input with the workflow option bkg_morphing_ttbar_postW=True.
+
+--min-morphing-den CUT: cut on the denominator of the morphing weight (utils_configs/plot/morphing_denominator.py, as in
+    plot_2bMorphedvs4b.py), applied to data and morphed ttbar in A_postW and B_postW. For the runs of the alpha_den model
+    without the cut inside the model; not needed for a model merged with ml_kfold_merge --min-den-ratio.
 """
 import argparse
 import json
@@ -77,6 +81,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from utils_configs.plot.get_columns_from_files import get_columns_from_files
+from utils_configs.plot.morphing_denominator import MorphingDenominator
 from utils_configs.plot.weighted_quantile import weighted_quantile
 
 
@@ -177,6 +182,11 @@ dnn_fit.add_argument("--subtract-morphed-ttbar", action=argparse.BooleanOptional
                      help="Subtract the morphed ttbar MC from the QCD estimate, in B_postW and in the normalisation (A_postW), as "
                           "build_datacards.py --subtract-morphed-ttbar. Needs an input produced with bkg_morphing_ttbar_postW=True "
                           "(checked in config.json) and its own --cache file")
+dnn_fit.add_argument("--min-morphing-den", type=float, default=None,
+                     help="Drop the *_postW events whose median over the folds of (p1 - alpha_den p3) / p1 is <= this value (the "
+                          "denominator of the morphing weight goes to 0), e.g. 0.1")
+dnn_fit.add_argument("--morphing-alpha", type=float, default=0.1088, help="alpha of the morphing model (with --min-morphing-den)")
+dnn_fit.add_argument("--morphing-alpha-den", type=float, default=0.0951, help="alpha_den of the morphing model (with --min-morphing-den)")
 dnn_fit.add_argument("--equal-bins", type=int, default=20, help="Number of equal bins of the reference binnings")
 args = parser.parse_args()
 if args.dnn_fit:
@@ -202,6 +212,8 @@ if args.subtract_morphed_ttbar:
         parser.error(f"--subtract-morphed-ttbar: cannot read the workflow options from {config_json} ({e!r})")
     if not ttbar_postW:
         parser.error("--subtract-morphed-ttbar needs an input produced with the workflow option bkg_morphing_ttbar_postW=True")
+if args.min_morphing_den is not None and not args.dnn_fit:
+    parser.error("--min-morphing-den is only implemented for --dnn-fit")
 TXBB_WPS = [0.8, 0.95, 0.975, 0.99]
 # TXbb cut value meaning "no cut": below the range of the (morphed) TXbb score, so `txbb > NO_TXBB_CUT` always holds
 NO_TXBB_CUT = -1.0
@@ -239,12 +251,15 @@ SCORE_COLUMNS = {
 
 
 # ======================= Loading =======================
-def load_group(files, categories, columns):
-    """Load the columns of a group of datasets, merged over the datasets: {category: {column: array}}."""
+def load_group(files, categories, columns, morphing_den=None):
+    """Load the columns of a group of datasets, merged over the datasets: {category: {column: array}}.
+
+    `morphing_den` (MorphingDenominator): apply the cut --min-morphing-den to the *_postW categories."""
     if not files:
         return {}
     cat_col, _ = get_columns_from_files(
-        files, "nominal", lambda c: c in columns, category_filter=lambda c: c in categories,
+        files, "nominal", lambda c: c in columns or (morphing_den is not None and c in morphing_den.columns),
+        category_filter=lambda c: c in categories,
     )
     for category in categories:
         if category not in cat_col:
@@ -252,6 +267,8 @@ def load_group(files, categories, columns):
         missing = [c for c in columns if c not in cat_col[category]]
         if missing:
             raise ValueError(f"Columns {missing} not found in category {category}. Available: {sorted(cat_col[category])}")
+    if morphing_den is not None:
+        morphing_den.apply_cut(cat_col, args.min_morphing_den, is_data="DATA" in os.path.basename(files[0]))
     return cat_col
 
 
@@ -325,7 +342,9 @@ def load_processes():
 
     # QCD: data-driven from the reweighted B region, normalised with (C - ttbar MC in C) / A_postW.
     # The `weight` of the *_postW categories is the morphing weight of the run.
-    norm = load_group(groups["DATA"], [args.norm_num_region, args.norm_denom_region], ["weight"])
+    morphing_den = None if args.min_morphing_den is None else MorphingDenominator(
+        args.input_data, args.morphing_alpha, args.morphing_alpha_den, num_threads=8)
+    norm = load_group(groups["DATA"], [args.norm_num_region, args.norm_denom_region], ["weight"], morphing_den)
     sum_num, sum_denom = norm[args.norm_num_region]["weight"].sum(), norm[args.norm_denom_region]["weight"].sum()
     norm_tt = load_group(groups["TT"], [args.norm_num_region], ["weight"])
     sum_tt = norm_tt[args.norm_num_region]["weight"].sum() if norm_tt else 0.0
@@ -333,7 +352,7 @@ def load_processes():
         # the morphed data in A_postW also contains the morphed ttbar
         if not groups["TT"]:
             raise ValueError("--subtract-morphed-ttbar: no ttbar files found")
-        sum_tt_denom = load_group(groups["TT"], [args.norm_denom_region], ["weight"])[args.norm_denom_region]["weight"].sum()
+        sum_tt_denom = load_group(groups["TT"], [args.norm_denom_region], ["weight"], morphing_den)[args.norm_denom_region]["weight"].sum()
         logger.info(f"Morphed ttbar in {args.norm_denom_region}: {sum_tt_denom:.1f} of {sum_denom:.1f}, subtracted")
         sum_denom -= sum_tt_denom
         if sum_denom <= 0:
@@ -341,13 +360,13 @@ def load_processes():
     norm_factor = (sum_num - sum_tt) / sum_denom
     logger.info(f"QCD normalisation ({args.norm_num_region} - TT) / {args.norm_denom_region} = "
                 f"({sum_num:.1f} - {sum_tt:.1f}) / {sum_denom:.1f} = {norm_factor:.5f}")
-    cat_col = load_group(groups["DATA"], [args.qcd_region], columns)
+    cat_col = load_group(groups["DATA"], [args.qcd_region], columns, morphing_den)
     # In the control region the TXbb is morphed into the signal region range (as in the category cuts): linearly, or
     # with --txbb-cdf as the rescaled working-point index (the WP index and the nominal TXbb give the same cuts in the SR)
     processes["QCD"] = build_process(cat_col[args.qcd_region], qcd_txbb_column, scale=norm_factor, wp_index=args.txbb_cdf)
     if args.subtract_morphed_ttbar:
         # negative weights: subtracted from the background, the variance (sum w^2) is added
-        cat_col = load_group(groups["TT"], [args.qcd_region], columns)
+        cat_col = load_group(groups["TT"], [args.qcd_region], columns, morphing_den)
         processes["TTmorphed"] = build_process(cat_col[args.qcd_region], qcd_txbb_column, scale=-norm_factor, wp_index=args.txbb_cdf)
     for name, proc in processes.items():
         logger.info(f"{name}: {len(proc['w'])} events, yield {proc['w'].sum():.3f}")
@@ -1482,7 +1501,9 @@ if __name__ == "__main__":
               "qcd_region", "norm_num_region", "norm_denom_region", "dnn_fit"]
     # the TXbb column of the QCD estimate depends on --txbb-cdf (only added when set, so older caches stay valid)
     cache_meta = json.dumps({k: getattr(args, k) for k in CACHE_KEYS} | ({"txbb_cdf": True} if args.txbb_cdf else {})
-                            | ({"subtract_morphed_ttbar": True} if args.subtract_morphed_ttbar else {}), sort_keys=True)
+                            | ({"subtract_morphed_ttbar": True} if args.subtract_morphed_ttbar else {})
+                            | ({"min_morphing_den": [args.min_morphing_den, args.morphing_alpha, args.morphing_alpha_den]}
+                               if args.min_morphing_den is not None else {}), sort_keys=True)
 
     if args.cache and os.path.exists(args.cache):
         logger.info(f"Reading the events from the cache {args.cache}")

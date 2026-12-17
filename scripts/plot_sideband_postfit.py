@@ -12,6 +12,14 @@ Produces in --outdir:
   sideband_postfit.pdf/.png   post-fit stack, pre-fit total (dashed), data,
                               data/post-fit (black) and data/pre-fit (red) ratios
   sideband_yields.csv         per-bin yields and ratios (also printed)
+  sideband_group_yields.csv   per-bin pre-/post-fit yields of the process groups (--groups, default ttbar and
+                              QCD), also printed with the post/pre ratios
+
+Process groups (--groups NAME=REGEX ...): the processes matching a group are summed, also in the stacks. The
+default QCD group sums QCD_background, QCD_background_negative and QCD_ttsub, i.e. it is the net QCD with the
+processes of negative normalisation included (which a stack of single processes cannot show). Each group sum is
+checked against TotalBkg; the group uncertainties are the quadrature sums of the process uncertainties (correlations
+between the processes, e.g. QCD_background and QCD_ttsub, are ignored).
 
 Usage:
   python plot_sideband_postfit.py postfit_shapes.root -o plots_sideband \
@@ -54,6 +62,9 @@ def parse_args():
     p.add_argument("--label", default="Sidebands", help="region label drawn on the plots")
     p.add_argument("--logy", action="store_true")
     p.add_argument("--datacard", help="Datacard to fill with updated rates. Backup is being saved before.")
+    p.add_argument("--groups", nargs="*", default=["ttbar=^TT", "QCD=^QCD"], metavar="NAME=REGEX",
+                   help="process groups, summed in the stacks and in the group yield table (default: ttbar=^TT QCD=^QCD). "
+                        "No arguments: no grouping, every process on its own")
     return p.parse_args()
 
 
@@ -140,15 +151,16 @@ def unit_band(h):
     return band
 
 
-def make_plot(f, bins, procs, state, data, pre_tot, args):
+def make_plot(f, bins, grouped, state, data, pre_tot, args):
     keep = []  # keep python references alive until the canvas is saved
     N = len(bins)
 
     stack = ROOT.THStack(f"stack_{state}", "")
     hs = []
-    for i, p in enumerate(procs):
-        h = flatten(f, bins, state, p, "proc")
+    for i, (p, members) in enumerate(grouped):
+        h = flatten_group(f, bins, state, p, members)
         if h.Integral() <= 0:
+            print(f"[warn] {state}: {p} has a non-positive integral ({h.Integral():.3g}), not in the stack")
             continue
         h.SetFillColor(COLORS[i % len(COLORS)])
         h.SetLineColor(ROOT.kBlack)
@@ -300,6 +312,91 @@ def make_plot(f, bins, procs, state, data, pre_tot, args):
     return tot
 
 
+def parse_groups(specs):
+    groups = []
+    for spec in specs or []:
+        name, sep, regex = spec.partition("=")
+        if not sep:
+            raise SystemExit(f"--groups: expected NAME=REGEX, got {spec!r}")
+        groups.append((name, re.compile(regex)))
+    return groups
+
+
+def group_processes(procs, groups):
+    """[(label, [processes])]: the groups (in the given order, if any process matches) and the ungrouped processes."""
+    out, used = [], set()
+    for name, regex in groups:
+        members = [p for p in procs if regex.search(p) and p not in used]
+        if members:
+            out.append((name, members))
+            used.update(members)
+    return out + [(p, [p]) for p in procs if p not in used]
+
+
+def flatten_group(f, bins, state, label, members):
+    """Sum of the flattened histograms of `members` (errors added in quadrature)."""
+    h = None
+    for p in members:
+        hp = flatten(f, bins, state, p, f"grp_{label}")
+        if h is None:
+            h = hp.Clone(f"group_{state}_{label}")
+        else:
+            h.Add(hp)
+    return h
+
+
+def check_groups(f, bins, state, grouped):
+    """The groups must add up to TotalBkg (e.g. if a process of negative normalisation were stored with the wrong sign)."""
+    tot = flatten(f, bins, state, "TotalBkg", "chk")
+    total = None
+    for label, members in grouped:
+        h = flatten_group(f, bins, state, label, members)
+        if total is None:
+            total = h
+        else:
+            total.Add(h)
+    for i in range(1, tot.GetNbinsX() + 1):
+        a, b = tot.GetBinContent(i), total.GetBinContent(i)
+        if abs(a - b) > 1e-3 * max(1.0, abs(a)):
+            print(f"[warn] {state}: the processes add up to {b:.3f} in bin {tot.GetXaxis().GetBinLabel(i)}, TotalBkg is {a:.3f}")
+
+
+def print_group_table(f, bins, data, grouped, outdir):
+    """Pre-/post-fit yield of every group per bin, and the post/pre ratio (for the groups: the effect of the rateParams)."""
+    hists = {(label, state): flatten_group(f, bins, state, label, members)
+             for label, members in grouped for state in ("prefit", "postfit")}
+    labels = [label for label, _ in grouped]
+    rows = []
+    print("\nYields per process group (uncertainty: quadrature sum over the processes of the group)")
+    hdr = f"{'bin':<34}{'data':>8}" + "".join(f"{l + ' pre':>18}{l + ' post':>18}{'post/pre':>9}" for l in labels)
+    print(hdr + "\n" + "-" * len(hdr))
+    totals = {key: 0.0 for key in hists}
+    total_data = 0.0
+    for i, (lab, ch, b) in enumerate(bins, 1):
+        d = data.GetBinContent(i)
+        total_data += d
+        line, row = f"{lab:<34}{d:>8.0f}", [lab, d]
+        for l in labels:
+            pre, post = hists[(l, "prefit")], hists[(l, "postfit")]
+            pv, pe, qv, qe = pre.GetBinContent(i), pre.GetBinError(i), post.GetBinContent(i), post.GetBinError(i)
+            totals[(l, "prefit")] += pv
+            totals[(l, "postfit")] += qv
+            r = qv / pv if pv != 0 else float("nan")
+            line += f"{pv:>10.1f} ± {pe:<5.1f}{qv:>10.1f} ± {qe:<5.1f}{r:>9.3f}"
+            row += [pv, pe, qv, qe, r]
+        print(line)
+        rows.append(row)
+    line = f"{'sum of the bins':<34}{total_data:>8.0f}"
+    for l in labels:
+        pv, qv = totals[(l, "prefit")], totals[(l, "postfit")]
+        line += f"{pv:>10.1f}{'':8}{qv:>10.1f}{'':8}{(qv / pv if pv != 0 else float('nan')):>9.3f}"
+    print("-" * len(hdr) + "\n" + line)
+    with open(os.path.join(outdir, "sideband_group_yields.csv"), "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["bin", "data"] + [f"{l}_{c}" for l in labels for c in ("prefit", "prefit_err", "postfit", "postfit_err", "post_over_pre")])
+        w.writerows(rows)
+
+
 def print_table(bins, data, pre, post, outdir):
     rows = []
     hdr = f"{'bin':<34}{'data':>8}{'pre-fit':>18}{'post-fit':>18}{'data/pre':>10}{'data/post':>11}"
@@ -400,10 +497,16 @@ def main():
     bins, procs = collect_bins_and_procs(f, channels, re.compile(args.signal_regex), inclusive)
     print("Background processes:", " ".join(procs))
 
+    grouped = group_processes(procs, parse_groups(args.groups))
+    print("Groups:", "; ".join(f"{label}: {' '.join(members)}" for label, members in grouped))
+    for state in ("prefit", "postfit"):
+        check_groups(f, bins, state, grouped)
+
     data = flatten_data(f, bins)
-    pre = make_plot(f, bins, procs, "prefit", data, None, args)
-    post = make_plot(f, bins, procs, "postfit", data, pre, args)
+    pre = make_plot(f, bins, grouped, "prefit", data, None, args)
+    post = make_plot(f, bins, grouped, "postfit", data, pre, args)
     print_table(bins, data, pre, post, args.outdir)
+    print_group_table(f, bins, data, grouped, args.outdir)
 
     if args.fitdiag:
         rates, fr = get_fit_rate_params(args.fitdiag)

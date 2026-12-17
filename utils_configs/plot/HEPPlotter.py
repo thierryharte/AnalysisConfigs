@@ -442,7 +442,7 @@ class HEPPlotter:
             )
         )
 
-        ndof = len(hist_1d.values()) - 1
+        ndof = len([v for v in hist_1d.values() if v > 0]) - 1
 
         chi2_norm = chi2_value / (ndof if ndof > 0 else 1)
 

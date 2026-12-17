@@ -87,6 +87,6 @@ config_options_dict |= {
     # morphing weight also on the ttbar MC in *_postW (needed by --subtract-morphed-ttbar)
     "bkg_morphing_ttbar_postW": True,
     # TXbb SF on ttbar: False -> SF = 1 for TTto* (signal keeps it)
-    "txbb_sf_ttbar": True,
+    "txbb_sf_ttbar": False,
     "save_chunk": "root://t3dcachedb03.psi.ch:1094//pnfs/psi.ch/cms/trivcat/store/user/tharte/HH4b/1_16_23_boosted_dnn_fit_thierry_kfold_sigbkg_cdf_negweights_ttbarsub_alphaden",
 } | onnx_model_dict

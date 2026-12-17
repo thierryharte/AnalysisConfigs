@@ -1,7 +1,7 @@
 """Grouped bar plot of chi2/ndof (no reweighting / reweighting / reweighting + ttbar subtraction)
 for the reweighting-DNN input variables, one plot per region.
 Input: CSV from extract_chi2_from_svg.py.
-Usage: python plot_chi2_comparison_bars.py chi2_comparison.csv <defaults_module.py> <outdir>
+Usage: python plot_chi2_comparison_bars.py chi2_comparison.csv <defaults_module.py> <outdir> [btag|mass]
 """
 import sys, os, importlib.util
 import numpy as np, pandas as pd
@@ -37,7 +37,12 @@ inputs = [v for v in inputs if v in set(d["var"])]
 methods = [("noRW", "No reweighting", "gray"),
            ("RW", "Reweighting w/o ttbar subtraction", "red"),
            ("RW_ttsub", "Reweighting with ttbar subtraction", "darkorange")]
-region_label = {"CR": "Control region (B)", "SR": "Signal region (D)", "TTBar": "ttbar region (E)"}
+# the control region is C with the btag (TXbb) morphing direction (default, trained A -> C), B with the mass one
+direction = sys.argv[4] if len(sys.argv) > 4 else "btag"
+if direction not in ("btag", "mass"):
+    sys.exit(f"unknown morphing direction {direction!r}, use btag or mass")
+region_label = {"CR": f"Control region ({'C' if direction == 'btag' else 'B'})",
+                "SR": "Signal region (D)", "TTBar": "ttbar region (E)"}
 
 # linear y-axis; bars above Y_CAP_QUANTILE of all values in a region are clipped and their value written on top
 Y_CAP_QUANTILE = 0.95
@@ -46,12 +51,15 @@ os.makedirs(outdir, exist_ok=True)
 for region in ["CR", "SR", "TTBar"]:
     g = d[d.region == region].set_index("var").loc[inputs]
     n = len(inputs); x = np.arange(n); w = 0.27
-    allvals = np.concatenate([g[f"{m}_chi2"].values for m, _, _ in methods])
+    allvals = np.concatenate([g[f"{m}_chi2"].values for m, _, _ in methods if f"{m}_chi2" in g])
+    allvals = allvals[np.isfinite(allvals)]
     ymax = np.ceil(max(1.5, 1.1 * np.quantile(allvals, Y_CAP_QUANTILE)))
     fig, ax = plt.subplots(figsize=(18, 7))
     for k, (m, lab, col) in enumerate(methods):
+        if f"{m}_chi2" not in g or g[f"{m}_chi2"].isna().all():
+            continue
         vals = g[f"{m}_chi2"].values
-        med = np.median(vals)
+        med = np.nanmedian(vals)
         xk = x + (k - 1) * w
         ax.bar(xk, np.minimum(vals, ymax), width=w * 0.92, color=col,
                label=f"{lab} (median {med:.2f})")
